@@ -26,7 +26,7 @@
 #   2  `unity cmd editor status` コマンド自体が失敗/タイムアウトした（起動中エディタが見つからない、
 #      または未接続の場合を含む。Unity未起動または未接続。ドメインリロード中の一時的な切断は
 #      リトライ予算15秒以内で自動リトライ済みのため、ここに到達した場合は本当に未起動/未接続の
-#      可能性が高い）
+#      可能性が高い。ただし editor status がダイアログ以外の理由で失敗した場合もここに来る。応答は標準エラーに出す）
 #   3  応答は得られたが、想定した形状(.status)でパースできなかった（防御的フォールバック。
 #      標準出力の生JSONを確認して手動判断する）。
 #      また、unity cmd がコマンドまたは引数を見つけられなかった場合（プラグイン・UPMパッケージ・com.unity.pipeline の
@@ -84,7 +84,8 @@ if [ "$rc" -ne 0 ]; then
     exit 1
   fi
 
-  echo "unity cmd editor status が失敗しました。起動中エディタが見つからないか、未接続です。${message:+（詳細: ${message}）}" >&2
+  echo "unity cmd editor status が失敗しました。起動中エディタが見つからないか、未接続、または editor status 自体が失敗しています（下の応答を確認してください）。${message:+（詳細: ${message}）}" >&2
+  report_unity_cmd_failure "$raw"
   echo "$raw"
   exit 2
 fi

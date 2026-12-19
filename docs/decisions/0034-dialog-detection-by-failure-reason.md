@@ -31,7 +31,7 @@ Unity 6000.3 でダイアログ中のメインスレッド必須コマンドが�
 
 | 失敗の文言 | 扱い |
 | --- | --- |
-| `did not complete within`・`timed out after`（`is_main_thread_timeout`） | 従来どおり、`script recompile_status` が応答すればダイアログ |
+| `did not complete within`・`timed out after`（`is_main_thread_timeout`）、または busy 応答の `busyReason="blocked_by_dialog"`（`is_busy_blocked_by_dialog`。リトライ予算を使い切って判別に来る） | 従来どおり、`script recompile_status` が応答すればダイアログ |
 | `did not start within ... waiting for another command`（`is_queued_behind_other_command`） | ダイアログと断定せず、「前のコマンドがまだ終わっていない（そのコマンドがダイアログで止まっている可能性もある）」と案内する |
 | それ以外 | ダイアログとは判定しない。失敗をそのまま報告する |
 
@@ -53,8 +53,9 @@ Unity 6000.3 でダイアログ中のメインスレッド必須コマンドが�
 ## Consequences
 
 - タイムアウト以外の失敗で、ダイアログと誤って案内しなくなる
-- 終了コード 14 以外の形でダイアログが現れる環境では、ダイアログと判定されず、ハング（終了コード 2）や失敗として報告される。
-  unity CLI の終了コード 18（`EDITOR_BLOCKED_BY_DIALOG`）と busy 応答の `blocked_by_dialog` は、従来どおり先に判定している
+- 上の表のどれでもない形でダイアログが現れる環境では、ダイアログと判定されず、ハング（終了コード 2）や失敗として報告される。
+  unity CLI の終了コード 18（`EDITOR_BLOCKED_BY_DIALOG`）は、従来どおり判別より先に見ている。busy 応答の `blocked_by_dialog` は、
+  `ensure-compile-clean.sh` の `editor status` の読み取りでは先に判定し、それ以外では判別の条件に含めている（どちらも Unity 6000.3 では未実測の経路）
 - 前のコマンド待ちの文言の終了コードは未実測。判定は文言だけで行っている
-- モック CLI に、前のコマンド待ち（`queued-behind`）と Pipeline 側の例外（`pipeline-exception`）のシナリオを追加し、3 本のスクリプトについて
-  回帰テストで確かめている
+- モック CLI に、前のコマンド待ち（`queued-behind`）・Pipeline 側の例外（`pipeline-exception`）・busy のダイアログ報告（`busy-dialog`）の
+  シナリオを追加し、回帰テストで確かめている

@@ -190,11 +190,12 @@ report_queued_behind_other_command() {
 # メインスレッド不要な script recompile_status を1回叩き、応答すれば「Pipelineサーバー自体は生きて
 # いてメインスレッドだけが塞がれている」＝ダイアログブロックと判定する（check-editor-ready.sh
 # のステップ0で先に実測・確認済みだったロジックを共通化したもの）。
-# ただしダイアログと判定するのは、失敗が「始めたが終わらなかった」タイムアウト（is_main_thread_timeout）のときだけ。
+# ただしダイアログと判定するのは、失敗が「始めたが終わらなかった」タイムアウト（is_main_thread_timeout）か、
+# サーバーが busy 応答でダイアログを報告した（is_busy_blocked_by_dialog。リトライ予算を使い切ってここに来る）ときだけ。
 # Pipeline 側の例外のような即座の失敗でも script recompile_status は応答するので、失敗の理由を見ずに判定すると
 # 存在しないダイアログを探させることになる。前のコマンド待ち（is_queued_behind_other_command）も呼び出し元が先に分ける。
-# 戻り値: 0=ダイアログブロックと判定（タイムアウトで失敗し、script recompile_statusが正常応答した）
-#         1=ダイアログとは判定しない（タイムアウト以外の失敗、または script recompile_status も失敗＝真のハングの可能性が高い）
+# 戻り値: 0=ダイアログブロックと判定（タイムアウトか busy のダイアログ報告で失敗し、script recompile_statusが正常応答した）
+#         1=ダイアログとは判定しない（それ以外の失敗、または script recompile_status も失敗＝真のハングの可能性が高い）
 # プローブ自体が「コマンドが見つからない」で失敗した場合は、ダイアログでもハングでもなく版の組み合わせの
 # ずれなので、exit_on_version_mismatch で終える（戻らない）。0.9 未満のサーバーでは、同名のフラットな
 # コマンドがある `console clear` 等が引数エラーで失敗し、ここで初めて版のずれが分かることがある。
@@ -203,7 +204,7 @@ report_queued_behind_other_command() {
 is_blocked_by_dialog() {
   local timeout="$1" failure="${2:-}"
   if run_unity_cmd_capture script recompile_status --json --timeout "$timeout" >/dev/null 2>&1; then
-    is_main_thread_timeout "$failure" || return 1
+    is_main_thread_timeout "$failure" || is_busy_blocked_by_dialog "$failure" || return 1
     printf '%s' "$UNITY_CMD_OUT" | jq -e '.status | type == "string"' >/dev/null 2>&1
     return
   fi
