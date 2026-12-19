@@ -38,7 +38,7 @@ description: Unity CLI（`~/.unity/bin/unity cmd`、Pipelineサーバー経由�
 - [ ] 1. コンパイル状態の確定
 - [ ] 2. 全テスト対象の解決
 - [ ] 3. 対象を実行グループへ分類
-- [ ] 4. PlayMode時の未保存シーン処理
+- [ ] 4. PlayMode前の未保存シーン確認
 - [ ] 5. 実行（グループごと）
 - [ ] 6. 結果確認・報告（全グループ集約）
 ```
@@ -226,27 +226,43 @@ exit 2を受け取った時点で追加の直接確認を行う必要はない�
 同一呼び出し内で複数グループが混在してもよい（例: EditModeの単一クラス実行1件 + PlayModeの
 複数クラス横断バッチ1件）。ステップ5で各グループを順に実行する。
 
-### 4. PlayMode時の未保存シーン処理
+### 4. PlayMode前の未保存シーン確認
 
-対象に `Mode: PlayMode` のテストが含まれる場合、実行前に必ず以下を行う（ユーザーへの事前確認は不要、
-事後報告のみでよい — ユーザー承認済みの運用）。
+対象に `Mode: PlayMode` のテストが含まれる場合、実行前に必ず `scripts/check-dirty-scenes.sh` を実行する。
+EditModeのみの実行ではPlayモードに入らないため不要。
 
-1. `unity cmd scene list_open --timeout 30` でdirty状態を確認
-2. dirtyなシーンが1つでもあれば `unity cmd editor save_all --timeout 30` を実行する
-3. 保存したシーン名を最終報告に含める
+```bash
+${CLAUDE_SKILL_DIR}/scripts/check-dirty-scenes.sh
+```
 
-これはPlayModeテスト実行がPlayモードへの遷移を伴い、未保存のシーン変更があるとUnityが
-「Sceneの保存確認」モーダルダイアログを表示してエディタのメインスレッドをブロックし、
-それ以降の`unity cmd`呼び出し全体が応答不能になる既知の障害を、発生条件そのものを潰すことで
-回避するため。EditModeのみの実行ではPlayモードに入らないためこの処理は不要。
+内部では `unity cmd scene list_open` で開いているシーンを取り、未保存の変更がある（dirty な）シーンが
+あるかを判定する。**dirty なシーンがあっても、保存も破棄もしない**（`editor save_all` を呼ばない）。
 
-なお `com.unity.pipeline` 0.6.0-exp.1 以降は、ダイアログでブロックされている状態を
-無応答ではなく busy 応答（`busyReason="blocked_by_dialog"`）として返すため、
-このステップを飛ばしてしまった場合の症状が「無応答」から「予算超過でexit 2＋busy表示」に変わる。
-ただし**この事前保存ステップを省略してよい理由にはならない**（ダイアログが出れば実行は進まない）。
+| 終了コード | 意味 | 対応 |
+| --- | --- | --- |
+| 0 | 開いているシーンに dirty なものは無い（標準出力は空） | 次のステップ（実行）へ進む |
+| 1 | dirty なシーンがある。標準出力に 1 行 1 シーンで path を出す（path が空の Untitled は「(Untitled)」） | **PlayMode のグループを保留し、実行しない。** EditMode のグループはステップ5で通常どおり実行する。最終報告に標準出力の一覧をそのまま貼り、PlayMode のグループを保留したことと、保存も破棄もしていないことを書く（下記「保留したあとの扱い」参照） |
+| 2 | エディタにつながらない・タイムアウト・モーダルダイアログ（ダイアログなら標準エラーに「ダイアログ」と出す） | PlayMode のグループは実行しない。ダイアログならユーザーに閉じてもらう。それ以外は「ハング・タイムアウト時の対応」に従う |
+| 3 | 版の組み合わせのずれ（コマンドが見つからない、unity CLI が古い）、または応答の形が想定外（空・JSON でない・レコードが 0 件・isDirty が真偽値でないレコードがある） | PlayMode のグループは実行しない。再試行しない。版ずれなら標準エラーの案内をそのまま伝える。形が想定外なら標準出力の生の応答を報告する |
+
+保存しない理由は 2 つある。開いたシーンを保存すると、実行時に計算された値（レイアウトの計算結果等）が
+シーンや入れ子の prefab の上書き値として混ざることがある（利用プロジェクトで、保存によって大量の差分が
+混入した事例を確認した）。また、dirty なシーンはユーザーが編集中の作業である可能性が高く、黙って保存して
+よいものではない。
+
+**保留したあとの扱い**: 保存するか破棄するかをユーザーに確かめる。保存・破棄の操作は、ユーザーが Unity
+エディタで行うのを基本とする。ユーザーが保存を明示した場合に限り `unity cmd editor save_all --timeout 30` を
+呼んでよいが、その際は「保存すると実行時に計算された値が混ざることがある」と一言添える。シーンが片付いたら、
+保留した PlayMode のグループだけをステップ0から流し直す（原因を取り除いたあとの実行なので、盲目的な再試行には
+当たらない）。
+
+このステップを飛ばして dirty なシーンが残ったまま PlayMode のテストを流すと、Unity が「Sceneの保存確認」
+モーダルダイアログを表示してエディタのメインスレッドを塞ぎ、実行スクリプトは「ダイアログ」の終了コード 2 で
+止まる。勝手に保存されはしないが、テストは進まないので、このステップは省略しない。
 
 ### 5. 実行
 
+ステップ4で保留した PlayMode のグループは実行しない。
 ステップ3の分類と `Mode` によって実行方法が異なる。**いずれの方法でも、標準出力を一時ファイルへ
 保存する（`OUT="$(mktemp -t unity-test)"` を用意し `> "$OUT"` でリダイレクトする）。ステップ6では
 この `$OUT` をそのまま使い、テストをここで再実行しない。**
@@ -473,7 +489,7 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
   Pipelineサーバーが一時的に落ちているだけで、リロード完了とともに自動的に復帰する。
   `ensure-compile-clean.sh`/`run-playmode-test.sh`/`run-tests-batch-playmode.sh`/
   `run-editmode-test.sh`/`run-tests-batch-editmode.sh`/`run-tests-filtered-editmode.sh`/
-  `run-tests-filtered-playmode.sh`/`check-editor-ready.sh` は内部でこれを
+  `run-tests-filtered-playmode.sh`/`check-editor-ready.sh`/`check-dirty-scenes.sh` は内部でこれを
   一時的失敗として扱いポーリング・リトライを続ける（`scripts/_lib.sh` の
   `is_transient_failure`）ため、スキル利用者が意識する必要は通常ない。テスト起動
   呼び出し自体（`test run`/`wr.testrunner run_tests_batch_editmode`/`wr.testrunner run_tests_batch_playmode`）がこの瞬断に
