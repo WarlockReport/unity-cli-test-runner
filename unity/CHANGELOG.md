@@ -4,13 +4,18 @@ All notable changes to this package are documented in this file.
 
 ## [1.0.2] - 2026-12-19
 
-### Changed
+Unity 側パッケージのコードに変更は無く、Claude Code プラグインと版を揃えるための更新。
 
-- PlayMode のテストの前に未保存の変更がある（dirty な）シーンが見つかったとき、`editor save_all` で保存するのをやめ、
-  PlayMode のテストを保留して dirty なシーンの一覧を報告するようにした（同じ呼び出しの EditMode のテストは流す）。
+### 同時に更新した Claude Code プラグイン（1.0.2）の変更
+
+- テストの前に未保存の変更がある（dirty な）シーンが見つかったとき、`editor save_all` で保存するのをやめ、
+  EditMode も PlayMode もテストを流さずに、dirty なシーンの一覧を報告するようにした（判定は新しい `check-dirty-scenes.sh`）。
   保存すると実行時に計算された値がシーンや入れ子の prefab の上書き値として混ざることがあり、dirty なシーンは
-  ユーザーが編集中の作業である可能性が高いため。保存するか破棄するかはユーザーに確かめる。判定は新しい
-  `check-dirty-scenes.sh` が行う（Unity 側パッケージのコードに変更は無く、Claude Code プラグインと版を揃えるための更新）
+  ユーザーが編集中の作業である可能性が高いため。保存するか破棄するかはユーザーに確かめる。Test Framework は EditMode でも
+  保存確認のダイアログを出すため、PlayMode に限らず確かめる。ダイアログが出てしまったら Cancel で閉じる
+- メインスレッド必須コマンドの失敗を、理由を見ずに「モーダルダイアログ」と報告することがあったのを直した。ダイアログと
+  判定するのはタイムアウトのときだけにし、前のコマンドが終わらず始められなかった失敗は「前のコマンドがまだ終わっていない」と
+  案内する（`check-editor-ready.sh`・`ensure-compile-clean.sh`・`check-dirty-scenes.sh`）
 
 ## [1.0.1] - 2026-11-13
 
