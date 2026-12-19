@@ -20,7 +20,9 @@
 # 終了コード:
 #   0  `unity cmd editor status` が成功し、状態(.status)が "ready"
 #   1  `unity cmd editor status` は成功したが、状態が "ready" 以外（生の値を標準出力に出す。
-#      未知の状態値を決め打ちで再試行せず報告する）
+#      未知の状態値を決め打ちで再試行せず報告する）。モーダルダイアログがメインスレッドを塞いでいる場合
+#      （unity CLI の終了コード 18、または editor status がタイムアウトし script recompile_status は応答した場合）と、
+#      前のコマンドが終わっていないため editor status を始められなかった場合もこの終了コード（標準エラーで区別する）
 #   2  `unity cmd editor status` コマンド自体が失敗/タイムアウトした（起動中エディタが見つからない、
 #      または未接続の場合を含む。Unity未起動または未接続。ドメインリロード中の一時的な切断は
 #      リトライ予算15秒以内で自動リトライ済みのため、ここに到達した場合は本当に未起動/未接続の
@@ -67,7 +69,15 @@ if [ "$rc" -ne 0 ]; then
     exit 1
   fi
 
-  if is_blocked_by_dialog "$CLI_TIMEOUT"; then
+  # 前のコマンドが終わっていないため始められなかった失敗は、未起動でもダイアログでもない（ready 以外として報告する）
+  if is_queued_behind_other_command "$raw"; then
+    report_queued_behind_other_command "editor status"
+    echo "$raw"
+    exit 1
+  fi
+
+  # タイムアウトで失敗したときに限り、メインスレッド不要の script recompile_status が応答するかでダイアログを判別する
+  if is_blocked_by_dialog "$CLI_TIMEOUT" "$raw"; then
     echo "エディタは起動していますが、メインスレッドが塞がっています（editor status は失敗する一方、メインスレッド不要の script recompile_status は正常応答しました）。" >&2
     echo "モーダルダイアログが開いたままになっている可能性が高いです。Unityエディタを確認し、開いているダイアログを閉じてもらってください（エディタの再起動は不要です）。${message:+（editor statusの詳細: ${message}）}" >&2
     echo "$raw"

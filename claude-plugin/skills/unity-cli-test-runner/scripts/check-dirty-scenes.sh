@@ -49,9 +49,16 @@ if [ "$rc" -ne 0 ]; then
     exit 2
   fi
 
+  # 前のコマンドが終わっていないため始められなかった失敗は、ダイアログとは断定せずに案内する
+  if is_queued_behind_other_command "$raw"; then
+    report_queued_behind_other_command "scene list_open"
+    echo "$raw"
+    exit 2
+  fi
+
   # scene list_open はメインスレッドで動く。Unity 6000.3 ではダイアログ中にタイムアウトするだけなので、
-  # メインスレッド不要の script recompile_status が応答するかで判別する
-  if is_blocked_by_dialog "$CLI_TIMEOUT"; then
+  # タイムアウトで失敗したときに限り、メインスレッド不要の script recompile_status が応答するかで判別する
+  if is_blocked_by_dialog "$CLI_TIMEOUT" "$raw"; then
     echo "scene list_open は失敗しましたが、メインスレッド不要の script recompile_status は応答しました。モーダルダイアログがメインスレッドを塞いでいる可能性が高いです。" >&2
     echo "Unityエディタを確認し、開いているダイアログを閉じてもらってください。PlayMode のテストは流さないでください。${message:+（詳細: ${message}）}" >&2
     echo "$raw"

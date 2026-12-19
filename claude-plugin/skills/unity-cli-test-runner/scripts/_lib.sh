@@ -159,19 +159,51 @@ is_busy_blocked_by_dialog() {
   echo "$raw" | grep -qE '"busyReason"[[:space:]]*:[[:space:]]*"blocked_by_dialog"'
 }
 
-# editor status（MainThreadRequired）等のメインスレッド必須コマンドが失敗/タイムアウトした際、
-# モーダルダイアログによるメインスレッドブロックかどうかを判別する。
+# メインスレッド必須コマンドが、処理を始めたあと時間内に終わらなかった失敗かどうか。
+# Unity 6000.3 では、モーダルダイアログ中のメインスレッド必須コマンドはこの形（終了コード 14、
+# "did not complete within its N s timeout"）で失敗する（実地検証済み、2026-11-13）。"timed out after" は 0.9 以前の文言。
+is_main_thread_timeout() {
+  local raw="$1"
+  echo "$raw" | grep -qE 'did not complete within|timed out after'
+}
+
+# 前のコマンドが終わっていないため、コマンドが始められないまま時間切れになった失敗かどうか
+# （"'<cmd>' did not start within its N s timeout while waiting for another command to finish; it did not run."。
+# 実機で、取り消されたテスト実行のコマンドが終わらずに残っている間に観測した。2026-12-19）。
+# 前のコマンドがダイアログで止まっている場合にも、まだ実行中の場合にも起きるので、ダイアログとは断定できない。
+is_queued_behind_other_command() {
+  local raw="$1"
+  echo "$raw" | grep -q 'did not start within' && echo "$raw" | grep -q 'waiting for another command'
+}
+
+# is_queued_behind_other_command に当たったときの案内を標準エラーに出す。
+# 使い方: report_queued_behind_other_command <コマンド名>
+report_queued_behind_other_command() {
+  local command_label="$1"
+  echo "${command_label} は、前のコマンドがまだ終わっていないため始められず、時間切れになりました。" >&2
+  echo "  前のコマンドの実行が続いているか、そのコマンドがモーダルダイアログで止まっている可能性があります。" >&2
+  echo "  Unityエディタにダイアログが出ていないかをユーザーに確かめてもらい、出ていれば閉じてもらう（シーンの保存確認なら Cancel）。" >&2
+  echo "  出ていなければ、前のコマンドが終わるまで待ってから実行し直す。" >&2
+}
+
+# メインスレッド必須コマンドの失敗が、モーダルダイアログによるメインスレッドブロックかどうかを判別する。
 # メインスレッド不要な script recompile_status を1回叩き、応答すれば「Pipelineサーバー自体は生きて
 # いてメインスレッドだけが塞がれている」＝ダイアログブロックと判定する（check-editor-ready.sh
 # のステップ0で先に実測・確認済みだったロジックを共通化したもの）。
-# 戻り値: 0=ダイアログブロックと判定（script recompile_statusが正常応答した）
-#         1=判定つかず（script recompile_statusも失敗。真のハングの可能性が高い）
+# ただしダイアログと判定するのは、失敗が「始めたが終わらなかった」タイムアウト（is_main_thread_timeout）のときだけ。
+# Pipeline 側の例外のような即座の失敗でも script recompile_status は応答するので、失敗の理由を見ずに判定すると
+# 存在しないダイアログを探させることになる。前のコマンド待ち（is_queued_behind_other_command）も呼び出し元が先に分ける。
+# 戻り値: 0=ダイアログブロックと判定（タイムアウトで失敗し、script recompile_statusが正常応答した）
+#         1=ダイアログとは判定しない（タイムアウト以外の失敗、または script recompile_status も失敗＝真のハングの可能性が高い）
 # プローブ自体が「コマンドが見つからない」で失敗した場合は、ダイアログでもハングでもなく版の組み合わせの
 # ずれなので、exit_on_version_mismatch で終える（戻らない）。0.9 未満のサーバーでは、同名のフラットな
 # コマンドがある `console clear` 等が引数エラーで失敗し、ここで初めて版のずれが分かることがある。
+# そのためタイムアウト以外の失敗でもプローブは打つ。
+# 使い方: is_blocked_by_dialog <timeout秒> <失敗したコマンドの出力（標準出力＋標準エラー）>
 is_blocked_by_dialog() {
-  local timeout="$1"
+  local timeout="$1" failure="${2:-}"
   if run_unity_cmd_capture script recompile_status --json --timeout "$timeout" >/dev/null 2>&1; then
+    is_main_thread_timeout "$failure" || return 1
     printf '%s' "$UNITY_CMD_OUT" | jq -e '.status | type == "string"' >/dev/null 2>&1
     return
   fi

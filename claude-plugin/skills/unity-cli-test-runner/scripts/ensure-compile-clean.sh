@@ -25,7 +25,8 @@
 #   2  コンパイル・ドメインリロードが予算内に完了しない（リロード回数が増えない、またはエディタが
 #      落ち着かない）、またはunity cmd呼び出し自体が（一時的失敗＝Pipeline切断やサーバーbusyのリトライ予算を
 #      使い切ってもなお）失敗/タイムアウトした（下記の自動リカバリを試みても解消しなかった
-#      場合を含む）。
+#      場合を含む）。前のコマンドが終わっていないため内部の呼び出しを始められなかった場合（標準エラーに
+#      「前のコマンドがまだ終わっていない」と出る。そのコマンドがダイアログで止まっている可能性もある）もこの終了コード。
 #      盲目的に再試行せず、スキルの「ハング・タイムアウト時の対応」に従う
 #   3  script recompile_status から failed / compilationFailed を取り出せず、エラー有無を確実に
 #      判定できなかった。標準出力の生JSONを確認して手動判断する
@@ -35,7 +36,7 @@
 #      codeLoadCount が無い場合（プラグイン・UPMパッケージ・com.unity.pipeline・unity CLI の版の組み合わせが揃っていない疑い。
 #      標準エラーに診断が出る。再試行せず版を揃えてもらう）もこの終了コードになる
 #   4  unity CLI がモーダルダイアログ（終了コード 18）を報告した、または内部のunity cmd呼び出し（console clear/script recompile/editor statusのいずれか）
-#      が失敗/タイムアウトしたが、メインスレッド不要のscript recompile_statusは正常応答した
+#      がタイムアウトしたが、メインスレッド不要のscript recompile_statusは正常応答した（タイムアウト以外の失敗はダイアログと判定しない）
 #      （モーダルダイアログによるメインスレッドブロックの可能性が高い。真のハングではない）。
 #      .unity/.prefabファイルをUnity上で開いた状態のまま外部から変更すると、外部変更確認
 #      （Reload/Ignore等）のダイアログが表示されこの状態になる。ユーザーにダイアログを閉じて
@@ -104,9 +105,12 @@ BASELINE_CODE_LOAD_COUNT=""
 # 裏取りにのみ使う。この確認自体がたまたま一時的失敗のタイミングに重なって「未回復」と
 # 誤判定しないよう、run_unity_cmd_resilient で一時的失敗のみ有限予算（15秒）リトライする
 # （盲目的な待機延長ではなく、他の単発コマンドと同じ既存の確認済みイディオム）。
+EDITOR_READY_RAW=""
 is_editor_ready_now() {
   local raw rc
   raw="$(run_unity_cmd_resilient "$CLI_TIMEOUT" "$ONESHOT_RETRY_BUDGET_SECONDS" editor status --json)" && rc=0 || rc=$?
+  # 呼び出し元がダイアログかどうかを失敗の理由で判別できるよう、応答を残す
+  EDITOR_READY_RAW="$raw"
   exit_on_version_mismatch "$rc" "$raw"
   if [ "$rc" -ne 0 ]; then
     return 1
@@ -172,13 +176,20 @@ read_editor_status_once() {
     echo "  一時的失敗を検知（ドメインリロード中、またはサーバーbusy）。待ち続けます。" >&2
     return 1
   fi
-  if is_blocked_by_dialog "$CLI_TIMEOUT"; then
+  # 判別のプローブが UNITY_CMD_* を上書きするので、editor status の失敗を先に取っておく
+  local failed_out="$UNITY_CMD_OUT" failed_rc="$UNITY_CMD_RC" failed_diag="$UNITY_CMD_DIAG"
+  if is_queued_behind_other_command "$failed_diag"; then
+    # 前のコマンドが終わっていない。ダイアログとは断定できないので、ハング・タイムアウトとして扱う
+    report_queued_behind_other_command "editor status"
+    return 2
+  fi
+  if is_blocked_by_dialog "$CLI_TIMEOUT" "$failed_diag"; then
     # busy応答が無効な版（Unity 6000.3.14f1等）向けのタイムアウトベースの判別。
-    echo "editor status が失敗/タイムアウトしましたが、メインスレッド不要の script recompile_status は正常応答しました。モーダルダイアログによるメインスレッドブロックの可能性が高いです（ハングではありません）。" >&2
+    echo "editor status がタイムアウトしましたが、メインスレッド不要の script recompile_status は正常応答しました。モーダルダイアログによるメインスレッドブロックの可能性が高いです（ハングではありません）。" >&2
     return 3
   fi
   echo "editor status が失敗/タイムアウトしました。" >&2
-  report_unity_cmd_failure "$UNITY_CMD_OUT" "$UNITY_CMD_RC"
+  report_unity_cmd_failure "$failed_out" "$failed_rc"
   return 2
 }
 
@@ -293,7 +304,11 @@ retry_once_if_recovered() {
 
   echo "  予算超過。editor statusを直接確認し、回復していれば1回だけ自動リカバリします。" >&2
   if ! is_editor_ready_now; then
-    if is_blocked_by_dialog "$CLI_TIMEOUT"; then
+    if is_queued_behind_other_command "$EDITOR_READY_RAW"; then
+      report_queued_behind_other_command "editor status"
+      return 1
+    fi
+    if is_blocked_by_dialog "$CLI_TIMEOUT" "$EDITOR_READY_RAW"; then
       echo "  直接確認でも回復していませんでしたが、メインスレッド不要の script recompile_status は正常応答しました。モーダルダイアログによるメインスレッドブロックの可能性が高いです（ハングではありません）。" >&2
       return 2
     fi
@@ -369,7 +384,12 @@ if [ "$rc" -eq 4 ]; then
   report_dialog_block_and_exit
 fi
 if [ "$rc" -ne 0 ]; then
-  if is_blocked_by_dialog "$CLI_TIMEOUT"; then
+  if is_queued_behind_other_command "$clear_raw"; then
+    report_queued_behind_other_command "console clear"
+    echo "ハング・タイムアウト時の対応に従ってください。" >&2
+    exit 2
+  fi
+  if is_blocked_by_dialog "$CLI_TIMEOUT" "$clear_raw"; then
     report_dialog_block_and_exit
   fi
   echo "console clear が失敗/タイムアウトしました。ハング・タイムアウト時の対応に従ってください。" >&2
@@ -391,7 +411,12 @@ if [ "$rc" -eq 4 ]; then
   report_dialog_block_and_exit
 fi
 if [ "$rc" -ne 0 ]; then
-  if is_blocked_by_dialog "$CLI_TIMEOUT"; then
+  if is_queued_behind_other_command "$recompile_raw"; then
+    report_queued_behind_other_command "script recompile"
+    echo "ハング・タイムアウト時の対応に従ってください。" >&2
+    exit 2
+  fi
+  if is_blocked_by_dialog "$CLI_TIMEOUT" "$recompile_raw"; then
     report_dialog_block_and_exit
   fi
   echo "script recompile が失敗/タイムアウトしました。ハング・タイムアウト時の対応に従ってください。" >&2
