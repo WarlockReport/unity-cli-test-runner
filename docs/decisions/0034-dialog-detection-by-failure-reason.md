@@ -36,7 +36,9 @@ Unity 6000.3 でダイアログ中のメインスレッド必須コマンドが�
 | それ以外 | ダイアログとは判定しない。失敗をそのまま報告する |
 
 前のコマンド待ちは、前のコマンドがダイアログで止まっている場合にも、まだ実行中の場合にも起きるので、ダイアログとは断定できない。
-`script recompile_status` はどちらでも応答するので、プローブでは区別できない。
+
+判別のためのプローブ（`script recompile_status`）自体が前のコマンド待ちで失敗した場合も、同じ案内にする（`is_blocked_by_dialog` の戻り値 2）。
+テストのコマンドが出したダイアログが開いたままだと、そのコマンドの後ろでプローブも待たされ、判別できないためである。
 
 前のコマンド待ちの終了コード:
 
@@ -56,6 +58,18 @@ Unity 6000.3 でダイアログ中のメインスレッド必須コマンドが�
 - 上の表のどれでもない形でダイアログが現れる環境では、ダイアログと判定されず、ハング（終了コード 2）や失敗として報告される。
   unity CLI の終了コード 18（`EDITOR_BLOCKED_BY_DIALOG`）は、従来どおり判別より先に見ている。busy 応答の `blocked_by_dialog` は、
   `ensure-compile-clean.sh` の `editor status` の読み取りでは先に判定し、それ以外では判別の条件に含めている（どちらも Unity 6000.3 では未実測の経路）
-- 前のコマンド待ちの文言の終了コードは未実測。判定は文言だけで行っている
-- モック CLI に、前のコマンド待ち（`queued-behind`）・Pipeline 側の例外（`pipeline-exception`）・busy のダイアログ報告（`busy-dialog`）の
-  シナリオを追加し、回帰テストで確かめている
+- 前のコマンド待ちの終了コードは 14（タイムアウトと同じ）で、終了コードでは区別できない。判定は文言で行っている
+- モック CLI に、前のコマンド待ち（`queued-behind`）・プローブの前のコマンド待ち（`probe-queued`）・Pipeline 側の例外（`pipeline-exception`）・
+  busy のダイアログ報告（`busy-dialog`）のシナリオを追加し、回帰テストで確かめている
+
+## 実地検証
+
+2026-12-19、Unity 6000.3.25f1 + `com.unity.pipeline` 1.0.0 + `unity` CLI 1.0.0、TestProject。シーンを dirty にして `run-tests-batch-editmode.sh` で
+EditMode のテストを 1 件流し、出た保存確認のダイアログを開いたまま観測した。
+
+- `editor status`（`--timeout 10`）は 2 回とも終了コード 14・`did not complete within`。前のコマンド待ちにはならなかった
+- `script recompile_status`・`scene list_open`・`console clear` は、終了コード 14・`did not start within ... waiting for another command`
+- 変更前の判別では、`check-editor-ready.sh` はプローブの失敗で「未起動」（終了コード 2）になり、ダイアログが出ているのにエディタの起動を案内する形だった。
+  この観測から、プローブの前のコマンド待ちを上の案内に分けた（分けたあとの `check-editor-ready.sh` の挙動はモックで確かめた。実機では未確認）
+- `check-dirty-scenes.sh`・`ensure-compile-clean.sh` は、前のコマンド待ちの案内を出して終了コード 2 で終わった
+- テストのコマンド自体は、ダイアログが開いている間は終わらず、指定した 300 秒のタイムアウトで終了コード 2 になった

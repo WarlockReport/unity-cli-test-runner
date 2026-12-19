@@ -70,8 +70,10 @@ ${CLAUDE_SKILL_DIR}/scripts/check-editor-ready.sh
 メインスレッドだけが塞がれている」= ダイアログブロック**と判定して exit 1 を返す。タイムアウト以外の失敗
 （Pipeline 側の例外など）でも `script recompile_status` は応答するので、ダイアログと判定するのはタイムアウトのときだけに限る。
 また、前のコマンドが終わっていないため始められなかった失敗（`did not start within ... while waiting for another command to finish`）は、
-ダイアログとは断定せず「前のコマンドがまだ終わっていない」と報告する。実機で、取り消されたテスト実行のコマンドが終わらずに
-残っている間にこの失敗が出て、ダイアログと取り違えた事例を確認した（2026-12-19）。
+ダイアログとは断定せず「前のコマンドがまだ終わっていない」と報告する。判別のための `script recompile_status` 自体が
+前のコマンド待ちで失敗した場合も同じ案内にする（exit 1）。実機で、テストのコマンドが出した保存確認ダイアログが開いている間は、
+`editor status` がタイムアウトし、`script recompile_status` はそのコマンドの後ろで待たされて始められなかった。また、取り消された
+テスト実行のコマンドが終わらずに残っている間に前のコマンド待ちの失敗が出て、ダイアログと取り違えた事例も確認した（2026-12-19）。
 
 `com.unity.pipeline` 0.6 以降には、この状況を 503 busy（`busyReason="blocked_by_dialog"`）で返す
 機能が入っているが（0.7.0-exp.1・0.8.0-exp.1 の `BasePipelineServer.cs` でも該当箇所に実質的な変更は無く、

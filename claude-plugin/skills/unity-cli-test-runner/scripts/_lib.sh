@@ -196,6 +196,9 @@ report_queued_behind_other_command() {
 # 存在しないダイアログを探させることになる。前のコマンド待ち（is_queued_behind_other_command）も呼び出し元が先に分ける。
 # 戻り値: 0=ダイアログブロックと判定（タイムアウトか busy のダイアログ報告で失敗し、script recompile_statusが正常応答した）
 #         1=ダイアログとは判定しない（それ以外の失敗、または script recompile_status も失敗＝真のハングの可能性が高い）
+#         2=判別できない。script recompile_status 自体が前のコマンドの終了待ちで始められなかった
+#           （テストのコマンドが出したダイアログが開いたままのとき、実機でこうなった。2026-12-19）。
+#           前のコマンドがダイアログで止まっているか、まだ実行中なので、呼び出し元は report_queued_behind_other_command で案内する
 # プローブ自体が「コマンドが見つからない」で失敗した場合は、ダイアログでもハングでもなく版の組み合わせの
 # ずれなので、exit_on_version_mismatch で終える（戻らない）。0.9 未満のサーバーでは、同名のフラットな
 # コマンドがある `console clear` 等が引数エラーで失敗し、ここで初めて版のずれが分かることがある。
@@ -210,6 +213,9 @@ is_blocked_by_dialog() {
   fi
   if is_command_not_found "$UNITY_CMD_DIAG"; then
     exit_on_version_mismatch 3 "$UNITY_CMD_OUT"
+  fi
+  if is_queued_behind_other_command "$UNITY_CMD_DIAG"; then
+    return 2
   fi
   return 1
 }

@@ -183,7 +183,13 @@ read_editor_status_once() {
     report_queued_behind_other_command "editor status"
     return 2
   fi
-  if is_blocked_by_dialog "$CLI_TIMEOUT" "$failed_diag"; then
+  local dialog_rc=0
+  is_blocked_by_dialog "$CLI_TIMEOUT" "$failed_diag" || dialog_rc=$?
+  if [ "$dialog_rc" -eq 2 ]; then
+    report_queued_behind_other_command "script recompile_status（ダイアログかどうかの確認）"
+    return 2
+  fi
+  if [ "$dialog_rc" -eq 0 ]; then
     # busy応答が無効な版（Unity 6000.3.14f1等）向けのタイムアウトベースの判別。
     echo "editor status がタイムアウトしましたが、メインスレッド不要の script recompile_status は正常応答しました。モーダルダイアログによるメインスレッドブロックの可能性が高いです（ハングではありません）。" >&2
     return 3
@@ -308,7 +314,13 @@ retry_once_if_recovered() {
       report_queued_behind_other_command "editor status"
       return 1
     fi
-    if is_blocked_by_dialog "$CLI_TIMEOUT" "$EDITOR_READY_RAW"; then
+    local dialog_rc=0
+    is_blocked_by_dialog "$CLI_TIMEOUT" "$EDITOR_READY_RAW" || dialog_rc=$?
+    if [ "$dialog_rc" -eq 2 ]; then
+      report_queued_behind_other_command "script recompile_status（ダイアログかどうかの確認）"
+      return 1
+    fi
+    if [ "$dialog_rc" -eq 0 ]; then
       echo "  直接確認でも回復していませんでしたが、メインスレッド不要の script recompile_status は正常応答しました。モーダルダイアログによるメインスレッドブロックの可能性が高いです（ハングではありません）。" >&2
       return 2
     fi
@@ -389,7 +401,14 @@ if [ "$rc" -ne 0 ]; then
     echo "ハング・タイムアウト時の対応に従ってください。" >&2
     exit 2
   fi
-  if is_blocked_by_dialog "$CLI_TIMEOUT" "$clear_raw"; then
+  dialog_rc=0
+  is_blocked_by_dialog "$CLI_TIMEOUT" "$clear_raw" || dialog_rc=$?
+  if [ "$dialog_rc" -eq 2 ]; then
+    report_queued_behind_other_command "script recompile_status（ダイアログかどうかの確認）"
+    echo "ハング・タイムアウト時の対応に従ってください。" >&2
+    exit 2
+  fi
+  if [ "$dialog_rc" -eq 0 ]; then
     report_dialog_block_and_exit
   fi
   echo "console clear が失敗/タイムアウトしました。ハング・タイムアウト時の対応に従ってください。" >&2
@@ -416,7 +435,14 @@ if [ "$rc" -ne 0 ]; then
     echo "ハング・タイムアウト時の対応に従ってください。" >&2
     exit 2
   fi
-  if is_blocked_by_dialog "$CLI_TIMEOUT" "$recompile_raw"; then
+  dialog_rc=0
+  is_blocked_by_dialog "$CLI_TIMEOUT" "$recompile_raw" || dialog_rc=$?
+  if [ "$dialog_rc" -eq 2 ]; then
+    report_queued_behind_other_command "script recompile_status（ダイアログかどうかの確認）"
+    echo "ハング・タイムアウト時の対応に従ってください。" >&2
+    exit 2
+  fi
+  if [ "$dialog_rc" -eq 0 ]; then
     report_dialog_block_and_exit
   fi
   echo "script recompile が失敗/タイムアウトしました。ハング・タイムアウト時の対応に従ってください。" >&2
