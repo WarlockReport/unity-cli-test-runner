@@ -211,8 +211,11 @@ stage_unity_traps() {
 }
 
 # 段階 7: PlayMode の非同期実行（ドメインリロードを越えたポーリング）の集計を照合する。
-# PlayMode は 1 回の実行に時間がかかるため、timeout とポーリング予算を広めに取る
+# PlayMode は 1 回の実行に時間がかかるため、timeout とポーリング予算を広めに取る。
+# 先に dirty なシーンが無いことを確かめる（dirty なら照合の前提が崩れているので FAIL として表に出す）
 stage_playmode() {
+  expect_exit "7-check-dirty-scenes" 0 bash "${SCRIPTS}/check-dirty-scenes.sh"
+
   if run_test_case "7-playmode-class" playmode "total=3 passed=2 failed=1 skipped=0" \
     bash "${SCRIPTS}/run-playmode-test.sh" "Fixtures.PlayMode.PlayModeFixture" testName 300 300; then
     expect_fail_line "7-playmode-class" "Fixtures.PlayMode.PlayModeFixture.Fail_Intentionally"

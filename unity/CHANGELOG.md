@@ -2,6 +2,16 @@
 
 All notable changes to this package are documented in this file.
 
+## [1.0.2] - 2026-12-19
+
+### Changed
+
+- PlayMode のテストの前に未保存の変更がある（dirty な）シーンが見つかったとき、`editor save_all` で保存するのをやめ、
+  PlayMode のテストを保留して dirty なシーンの一覧を報告するようにした（同じ呼び出しの EditMode のテストは流す）。
+  保存すると実行時に計算された値がシーンや入れ子の prefab の上書き値として混ざることがあり、dirty なシーンは
+  ユーザーが編集中の作業である可能性が高いため。保存するか破棄するかはユーザーに確かめる。判定は新しい
+  `check-dirty-scenes.sh` が行う（Unity 側パッケージのコードに変更は無く、Claude Code プラグインと版を揃えるための更新）
+
 ## [1.0.1] - 2026-11-13
 
 ### Fixed
