@@ -17,7 +17,7 @@
 #   0  全段階が期待値どおり
 #   1  1 つ以上の段階が期待値と食い違った（標準エラーの FAIL 行と e2e/.out/ を参照）
 #   2  接続先が TestProject の Editor でない・Editor が見つからない、または前提の段階
-#      （起動確認・コンパイル確定）が期待どおりでなかったため、照合を打ち切った。
+#      （起動確認・コンパイル確定・未保存シーンが無いことの確認）が期待どおりでなかったため、照合を打ち切った。
 #      --pipeline の版が不正・切り替えに失敗した場合もこの終了コード
 #
 # 固定台（TestProject/Assets/Fixtures）のテストを増減したら、下の期待値も同時に直すこと。
@@ -421,6 +421,9 @@ main() {
   if [ -n "$PIPELINE_VERSION" ] && ! switch_pipeline "$PIPELINE_VERSION"; then report; exit 2; fi
   if ! expect_exit "1-check-editor-ready" 0 bash "${SCRIPTS}/check-editor-ready.sh"; then report; exit 2; fi
   if ! expect_exit "2-ensure-compile-clean" 0 bash "${SCRIPTS}/ensure-compile-clean.sh"; then report; exit 2; fi
+  # dirty なシーンがあると、EditMode でも PlayMode でも保存確認ダイアログが出てテストが進まない（押すボタン次第でシーンが
+  # 保存・破棄される）。照合の前提なので、dirty なら照合を打ち切る
+  if ! expect_exit "2-check-dirty-scenes" 0 bash "${SCRIPTS}/check-dirty-scenes.sh"; then report; exit 2; fi
 
   # --- 段階 3 以降 ---
   stage_editmode
