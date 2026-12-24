@@ -70,7 +70,8 @@ fi
 IFS=',' read -ra NAMES <<< "$FULL_NAMES"
 for name in "${NAMES[@]}"; do
   trimmed="$(echo "$name" | sed 's/^ *//; s/ *$//')"
-  if ! printf '%s' "$OWN_STATUS_PAYLOAD" | grep -qF "$trimmed"; then
+  # パイプ（printf … | grep -q）にしない。grep が先に終わると書き手が SIGPIPE で落ち、pipefail で「見つからない」と読まれる。
+  if ! grep -qF "$trimmed" <<<"$OWN_STATUS_PAYLOAD"; then
     echo "wr.testrunner batch_test_statusの結果に完全名「${trimmed}」の手がかりが見当たりません（取り違えの疑い）。" >&2
     printf '%s\n' "$OWN_STATUS_PAYLOAD"
     exit 3
