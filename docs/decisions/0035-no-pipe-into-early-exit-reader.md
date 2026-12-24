@@ -38,12 +38,12 @@ if ! printf '%s' "$OWN_STATUS_PAYLOAD" | grep -qF "$trimmed"; then
 `is_transient_busy`・`is_command_not_found`・`is_busy_blocked_by_dialog`・`is_main_thread_timeout`・
 `is_queued_behind_other_command` ほか）にもあった。どれも、一致しているのに「一致しない」と読む向きに誤る。
 
-このリポジトリで追加で確かめたこと（2026-12-24、モック `unity` CLI と約 300KB〜470KB の入力）:
+このリポジトリで追加で確かめたこと（2026-12-24、モック `unity` CLI と約 300KB〜470KB の入力。bash 3.2）:
 
 - `report_unity_cmd_failure` の `printf … | head -n 40 | sed …` は、判定ではなく文として書かれている。40 行を超える大きな応答では
   `head` が先に終わり、`set -e` によりスクリプトごと終了コード 141 で終わる。この関数は `exit 2`・`exit 3` の直前に呼ばれるので、
   終了コードの約束から外れた値が呼び出し元に届く
-- 応答を分類する関数は、先頭行に目印があり後ろに約 400KB が続く入力で、全て「一致しない」（戻り値 141）を返した
+- 応答を分類する関数は、先頭行に目印があり後ろに約 350KB が続く入力で、全て「一致しない」（戻り値 141）を返した
 - `printf … | jq -e` は、約 470KB の JSON で 20 回試して誤検知が 0 回だった。`jq` は入力を最後まで読む
 
 ## Decision
@@ -73,7 +73,9 @@ if ! printf '%s' "$OWN_STATUS_PAYLOAD" | grep -qF "$trimmed"; then
 
 - 結果の大きさにかかわらず、名前が結果にあれば 0、無ければ 3 で終わる。大きな失敗応答を報告しても、終了コードは決められた値になる
 - ヒアストリングは文字列の末尾に改行を 1 つ足す。行単位で探す `grep` と `head` の結果は変わらない
-  （`report_unity_cmd_failure` の出力の行数も変わらないことを確かめた）
+  （`report_unity_cmd_failure` の出力の行数も変わらないことを確かめた）。元が `printf '%s'` だった 3 か所
+  （完全名の照合・testName の照合・一致 0 件の判定）は、空の入力が「0 行」から「空行 1 行」に変わる。照合する結果は
+  取り出しに成功した JSON で空にならず、一致 0 件のパターンは空行に一致しないので、判定は変わらない
 - 理由は `_lib.sh` の冒頭と各箇所のコメントに書いた。新しい判定を足すときも同じ形にする
 - 回帰テストは `tests/large-output.test.sh`（ローカル専用）。直す前のスクリプトでは、先頭の名前の照合（バッチ・testName）、
   応答の分類、`report_unity_cmd_failure` のケースが毎回落ち、直した後は全て通る
