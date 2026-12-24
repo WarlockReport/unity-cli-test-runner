@@ -56,10 +56,18 @@
 # なので、無条件にリトライし続けるのではなく、必ず呼び出し元の予算管理と組み合わせて使う。
 # 特に blocked_by_dialog は、ユーザーがダイアログを閉じるまで解消しない（＝予算を使い切って
 # 失敗するのが正しい振る舞いで、そのときエラー本文がダイアログの存在を伝える）。
+#
+# 文字列の中身を判定するときは、途中で読むのをやめる読み手（grep -q・grep -m・head）へパイプで渡さない。
+# 読み手が先に終わると、まだ書いている printf / echo が SIGPIPE で落ち、各スクリプトの `set -o pipefail` により
+# パイプライン全体が失敗になる。grep が一致していても「一致しない」と読まれ、`set -e` の下ではスクリプトごと
+# 終了コード 141 で終わることもある。応答が大きく複数行のときにだけ起きるので、小さな応答では気付けない
+# （数十 KB の結果で、全件合格なのに終了コード 3 になる事例を確認した）。
+# ヒアストリング（`grep -q … <<<"$var"`）なら書き手のプロセスが無いので起きない。
+# 入力を最後まで読む jq へのパイプ（`printf … | jq -e`）はこの問題を起こさないので、そのままでよい。
 
 is_transient_pipeline_unreachable() {
   local raw="$1"
-  echo "$raw" | grep -qE "No Unity Editor instances found with reachable Pipeline servers|No Pipeline instance found for project|Network error: An error occurred while sending the request|Invalid response format from Pipeline server|the Editor closed the connection|Pipeline server isn't reachable|\"code\"[[:space:]]*:[[:space:]]*\"(EDITOR_NOT_RUNNING|PIPELINE_UNREACHABLE)\""
+  grep -qE "No Unity Editor instances found with reachable Pipeline servers|No Pipeline instance found for project|Network error: An error occurred while sending the request|Invalid response format from Pipeline server|the Editor closed the connection|Pipeline server isn't reachable|\"code\"[[:space:]]*:[[:space:]]*\"(EDITOR_NOT_RUNNING|PIPELINE_UNREACHABLE)\"" <<<"$raw"
 }
 
 # 0.6以降のbusy応答を検出する。`unity` CLIが503応答をどう整形するかは版によって異なりうるため、
@@ -68,7 +76,7 @@ is_transient_pipeline_unreachable() {
 # の形で error/errorDetails を本文に埋め込むことを実測で確認済み）。
 is_transient_busy() {
   local raw="$1"
-  echo "$raw" | grep -qE '"retryable"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"busy"|503 Service Unavailable|Server Busy|429 Too Many Requests|Too Many Queued (Commands|Jobs)|"code"[[:space:]]*:[[:space:]]*"EDITOR_BUSY"'
+  grep -qE '"retryable"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"busy"|503 Service Unavailable|Server Busy|429 Too Many Requests|Too Many Queued (Commands|Jobs)|"code"[[:space:]]*:[[:space:]]*"EDITOR_BUSY"' <<<"$raw"
 }
 
 # 「コマンドまたは引数が見つからない」応答かどうか。0.9 以降は旧名を "No command named '<名前>' is available. ..."
@@ -78,7 +86,7 @@ is_transient_busy() {
 # 値の誤りは版のずれではないため、コード全体ではなく「その名前の引数が無い」ことを示す文言に限って見る。
 is_command_not_found() {
   local raw="$1"
-  echo "$raw" | grep -qE 'Command Not Found|No command named|has no parameter --'
+  grep -qE 'Command Not Found|No command named|has no parameter --' <<<"$raw"
 }
 
 # 標準出力が unity CLI 側のエラー（接続不能・切断・busy 等）のエンベロープかどうか。
@@ -156,7 +164,7 @@ is_transient_failure() {
 # is_transient_failure より先にこちらで判定すること。
 is_busy_blocked_by_dialog() {
   local raw="$1"
-  echo "$raw" | grep -qE '"busyReason"[[:space:]]*:[[:space:]]*"blocked_by_dialog"'
+  grep -qE '"busyReason"[[:space:]]*:[[:space:]]*"blocked_by_dialog"' <<<"$raw"
 }
 
 # メインスレッド必須コマンドが、処理を始めたあと時間内に終わらなかった失敗かどうか。
@@ -164,7 +172,7 @@ is_busy_blocked_by_dialog() {
 # "did not complete within its N s timeout"）で失敗する（実地検証済み、2026-11-13）。"timed out after" は 0.9 以前の文言。
 is_main_thread_timeout() {
   local raw="$1"
-  echo "$raw" | grep -qE 'did not complete within|timed out after'
+  grep -qE 'did not complete within|timed out after' <<<"$raw"
 }
 
 # 前のコマンドが終わっていないため、コマンドが始められないまま時間切れになった失敗かどうか
@@ -173,7 +181,7 @@ is_main_thread_timeout() {
 # 前のコマンドがダイアログで止まっている場合にも、まだ実行中の場合にも起きるので、ダイアログとは断定できない。
 is_queued_behind_other_command() {
   local raw="$1"
-  echo "$raw" | grep -q 'did not start within' && echo "$raw" | grep -q 'waiting for another command'
+  grep -q 'did not start within' <<<"$raw" && grep -q 'waiting for another command' <<<"$raw"
 }
 
 # is_queued_behind_other_command に当たったときの案内を標準エラーに出す。
@@ -264,7 +272,8 @@ report_unity_cmd_failure() {
     return 0
   fi
   echo "  unity cmd の応答${rc_note}（先頭40行）:" >&2
-  printf '%s\n' "$out" | head -n 40 | sed 's/^/    /' >&2
+  # パイプ（printf … | head）にしない。head が先に終わると書き手が SIGPIPE で落ち、set -e でスクリプトが 141 で終わる。
+  head -n 40 <<<"$out" | sed 's/^/    /' >&2
 }
 
 # ポーリングループを持たない単発コマンド用。一時的失敗の場合のみ
@@ -298,7 +307,7 @@ run_unity_cmd_resilient() {
       return 0
     fi
 
-    if [ "$UNITY_CMD_RC" = "18" ] || echo "$UNITY_CMD_OUT" | grep -qE '"code"[[:space:]]*:[[:space:]]*"EDITOR_BLOCKED_BY_DIALOG"'; then
+    if [ "$UNITY_CMD_RC" = "18" ] || grep -qE '"code"[[:space:]]*:[[:space:]]*"EDITOR_BLOCKED_BY_DIALOG"' <<<"$UNITY_CMD_OUT"; then
       echo "$UNITY_CMD_OUT"
       return 4
     fi
@@ -500,7 +509,7 @@ run_pipeline_test_async() {
       exit 2
       ;;
     1)
-      if printf '%s' "$raw" | grep -qE "No [A-Za-z]+ tests matched"; then
+      if grep -qE "No [A-Za-z]+ tests matched" <<<"$raw"; then
         echo "${script_name}: 指定した filter に一致するテストがありません（filter=${filter}、filter-type=${filter_type}）。実行はしていません。" >&2
         printf '%s\n' "$raw" | sed 's/^/  /' >&2
         exit 1
@@ -609,7 +618,8 @@ run_pipeline_test_async() {
   # 誤って exit 3 にしてしまう（別プロジェクトでのアセンブリ全体実行で、件数・集計とも正しいのに exit 3 になる事例を確認した）。
   # testName の照合は Unity 側が大文字小文字を区別しない部分一致なので、こちらも -i で揃える。
   if [ "$filter_type" = "testName" ]; then
-    if ! printf '%s' "$payload" | grep -qiF "$filter"; then
+    # パイプ（printf … | grep -q）にしない。grep が先に終わると書き手が SIGPIPE で落ち、pipefail で「見つからない」と読まれる。
+    if ! grep -qiF "$filter" <<<"$payload"; then
       echo "${script_name}: test status の結果に指定filter「${filter}」の手がかりが見当たりません（異なるfilterへの取り違えの疑い）。" >&2
       echo "  Unityコンソールログで InvalidOperationException(TestResultCollector.RunFinished) の有無を確認してください。" >&2
       printf '%s\n' "$payload"

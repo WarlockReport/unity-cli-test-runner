@@ -77,7 +77,8 @@ run_test_case() {
   local summary actual
   summary="$(bash "${SCRIPTS}/summarize-test-result.sh" "${OUT_DIR}/${label}.out" "$mode" 2>"${OUT_DIR}/${label}.summary.err")"
   printf '%s\n' "$summary" >"${OUT_DIR}/${label}.summary"
-  actual="$(printf '%s\n' "$summary" | grep -m1 '^SUMMARY ' \
+  # パイプ（printf … | grep -m1 / grep -q）にしない。grep が先に終わると書き手が SIGPIPE で落ち、pipefail で失敗と読まれる。
+  actual="$(grep -m1 '^SUMMARY ' <<<"$summary" \
     | grep -oE '(total|passed|failed|skipped)=[0-9]+' | tr '\n' ' ' | sed 's/ $//')"
   if [ "$actual" != "$expected" ]; then
     record_fail "${label} SUMMARY" "期待=[${expected}] 実際=[${actual}]（${OUT_DIR}/${label}.summary を参照）"
@@ -85,7 +86,7 @@ run_test_case() {
   fi
   # 件数が期待どおりでも、summary と個別の結果が食い違っている（MISMATCH 行がある）なら、
   # 応答の形が変わった可能性があるため不一致として扱う
-  if printf '%s\n' "$summary" | grep -q '^MISMATCH '; then
+  if grep -q '^MISMATCH ' <<<"$summary"; then
     record_fail "${label} SUMMARY" "件数は期待どおりだが MISMATCH が出ている（${OUT_DIR}/${label}.summary を参照）"
     return 1
   fi
@@ -110,11 +111,11 @@ expect_fail_line() {
 expect_names() {
   local label="$1" present="$2" absent="$3" names
   names="$(jq -r '(.results // [])[].fullName' "${OUT_DIR}/${label}.out" 2>/dev/null)"
-  if [ -n "$present" ] && ! printf '%s\n' "$names" | grep -qxF "$present"; then
+  if [ -n "$present" ] && ! grep -qxF "$present" <<<"$names"; then
     record_fail "${label} テスト名" "「${present}」が結果に無い（${OUT_DIR}/${label}.out を参照）"
     return 1
   fi
-  if printf '%s\n' "$names" | grep -qxF "$absent"; then
+  if grep -qxF "$absent" <<<"$names"; then
     record_fail "${label} テスト名" "除いたはずの「${absent}」が結果にある（${OUT_DIR}/${label}.out を参照）"
     return 1
   fi

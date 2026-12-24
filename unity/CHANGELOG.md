@@ -2,6 +2,19 @@
 
 All notable changes to this package are documented in this file.
 
+## [1.0.3] - 2026-12-24
+
+Unity 側パッケージのコードに変更は無く、Claude Code プラグインと版を揃えるための更新。
+
+### 同時に更新した Claude Code プラグイン（1.0.3）の変更
+
+- 結果が大きい（数十 KB 以上の）とき、テストが全件合格し結果に指定した名前が入っていても「手がかりが見当たりません」で
+  終了コード 3 になることがあったのを直した（`run-tests-batch-playmode.sh` と、testName 指定の `run-playmode-test.sh`・
+  `run-editmode-test.sh`）。照合を `printf … | grep -q` の形で書いていたため、`grep` が一致した行で読むのをやめると
+  書き手が SIGPIPE で落ち、`set -o pipefail` により「見つからない」と読まれていた。パイプをやめて文字列を直接渡す形にした
+- 大きな複数行の失敗応答を報告するとき、スクリプトが決められた終了コードではなく 141 で終わりうるのを直した。
+  応答の分類（一時的失敗・busy・コマンド不在・ダイアログ等）の判定も同じ形に揃えた。結果の JSON と終了コードの意味は変わらない
+
 ## [1.0.2] - 2026-12-19
 
 Unity 側パッケージのコードに変更は無く、Claude Code プラグインと版を揃えるための更新。

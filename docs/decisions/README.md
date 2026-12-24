@@ -40,3 +40,4 @@
 | [0032](0032-pipeline-unreachable-transient.md) | ドメインリロード中の `PIPELINE_UNREACHABLE`（終了コード 12）を一時的切断として扱う | Accepted (2026-11-13) |
 | [0033](0033-hold-tests-on-dirty-scenes.md) | dirty なシーンを保存せず、テストを保留する | Accepted (2026-12-19) |
 | [0034](0034-dialog-detection-by-failure-reason.md) | 失敗の理由を見てダイアログと判別し、前のコマンド待ちをダイアログと取り違えない | Accepted (2026-12-19) |
+| [0035](0035-no-pipe-into-early-exit-reader.md) | 文字列の判定で、途中で読むのをやめる読み手へパイプしない | Accepted (2026-12-24) |
