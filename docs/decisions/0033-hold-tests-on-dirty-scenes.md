@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-19)
+Accepted (2026-12-19)。Prefab Mode の扱いと起動時の拒否は [ADR-0038](0038-refuse-tests-on-unsaved-and-prefab-mode.md)
 
 ## Context
 
@@ -80,3 +80,13 @@ dirty なシーンの影響を受けないと考えたためである。しか�
   回帰テストで確かめている。E2E（`e2e/run-all.sh`）は、起動確認・コンパイル確定に続く前提の段階として、dirty なシーンが
   無いこと（終了コード 0）を確かめ、dirty なら照合を打ち切る
 - 実機で、dirty なシーンが無い状態で 0、SampleScene を dirty にした状態で 1（標準出力 `Assets/Scenes/SampleScene.unity`）を確かめた（2026-12-19）
+
+### 追記 (2026-12-30) — Prefab Mode も保留の対象にし、起動でも断る
+
+dirty なシーンを保存も破棄もせずに保留する方針は変わらない。[ADR-0038](0038-refuse-tests-on-unsaved-and-prefab-mode.md) で次を変えた。
+
+- 確認に使うコマンドを、`scene list_open` から自前の `wr.testrunner unsaved_state` に変えた。応答の形の説明は、上の記述ではなく
+  ADR-0038 が現在のもの
+- Prefab Mode を検知しないという上の制約は無くなった。開いていれば、未変更でも終了コード 1 で保留する
+- 実行スクリプトは、未保存の変更か Prefab Mode で起動を断られると、終了コード 1 を返す。手順4を飛ばしても、
+  保存確認のダイアログが出る前に止まる

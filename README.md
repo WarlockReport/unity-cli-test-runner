@@ -1,23 +1,20 @@
 # unity-cli-test-runner
 
-[Unity CLI](https://docs.unity.com/en-us/unity-cli/unity-cli) と [Unity Pipeline package](https://docs.unity3d.com/Packages/com.unity.pipeline@1.0/manual/index.html) を使用して、コード修正後に指定したテストを実行するための Claude Code プラグインです。
+[Unity CLI](https://docs.unity.com/en-us/unity-cli/unity-cli) と [Unity Pipeline package](https://docs.unity3d.com/Packages/com.unity.pipeline@1.2/manual/index.html) を使用して、コード修正後に指定したテストを実行するための Claude Code プラグインです。
 
 対象 Unity プロジェクト側に導入する Unity Editor 拡張（UPMパッケージ）と、Claude Code 側のスキル・専用サブエージェントの 2 つで構成されています。
 
 ## 前提条件
 
-- `unity` CLI（**1.0.0 以降**）と `jq` が PATH 上にあること。CLI 1.0 は `--json` の出力から外枠（`success`/`data`/`target`）を
-  外して結果だけを出すようになり、スクリプトはこの形だけを読む。古い CLI ではスクリプトが「unity CLI を 1.0.0 以降に上げる」
-  案内を出して終了コード 3 で止まる（詳細は [ADR-0030](docs/decisions/0030-cli-1.0-result-only-output.md)）
+- `unity` CLI（**1.4.0 以降**）と `jq` が PATH 上にあること。古い CLI ではスクリプトが「unity CLI を 1.4.0 以降に上げる」
+  案内を出して終了コード 3 で止まる（`unity self-update` で上げる）
 - 対象 Unity プロジェクトが **Unity 6000.3（LTS）** であること。対象とする Unity は LTS の版に限り、現在は 6000.3 だけで検証している
-- 対象Unityプロジェクトに `com.unity.pipeline` パッケージ（**1.0.0 以降**）が導入済みであること。
-  1.0 でテスト結果のキーが camelCase になり、Unity 側パッケージの応答もそれに揃えたため、0.10 以前には対応していない
-  （詳細は [ADR-0031](docs/decisions/0031-test-results-single-camelcase-shape.md)。コンパイル完了の判定は
-  [ADR-0029](docs/decisions/0029-compile-done-by-code-load-count.md)）。**0.10 を使い続ける場合は、プラグインと
-  Unity 側パッケージの両方を `v0.10.0` に固定し、`unity` CLI を 1.0.0-beta.15 以前に戻してください**（`unity self-update --rollback`。
-  `v0.10.0` は CLI 1.0 の出力形式を読めない）。0.9 なら `v0.9.2`、0.8 なら `v0.8.0` に固定します（[版番号と対応する `com.unity.pipeline`](#版番号と対応する-comunitypipeline)）。
-  0.10 以前を切った経緯は [ADR-0028](docs/decisions/0028-pipeline-0.10-only.md)・[ADR-0025](docs/decisions/0025-pipeline-0.9-only.md)・ [ADR-0016](docs/decisions/0016-pipeline-0.8-only.md)・
-  [ADR-0015](docs/decisions/0015-pipeline-0.7-only.md)・[ADR-0012](docs/decisions/0012-vendor-pipeline-internal-types.md)
+- 対象 Unity プロジェクトに `com.unity.pipeline` パッケージ（**1.2.0 以降の 1.x**）が導入済みであること
+- 対象 Unity プロジェクトに `com.unity.test-framework` パッケージ（**1.4.0 以降**）が導入済みであること。`com.unity.pipeline` 1.2 は
+  これを依存に含まないため、入っていなければ別に入れる
+
+1.2 系だけに対応している理由は [ADR-0036](docs/decisions/0036-pipeline-1.2-only.md) を参照してください。
+**古い版の `com.unity.pipeline` を使い続ける場合は、プラグインと Unity 側パッケージの両方を、下の対応表のタグに固定してください。**
 
 ## 版番号と対応する `com.unity.pipeline`
 
@@ -28,10 +25,18 @@ Claude Code プラグインと Unity 側パッケージは同じ版番号で揃�
 
 | `com.unity.pipeline` | 使うタグ |
 | --- | --- |
+| 1.2.x | `v1.2.0`（`unity` CLI 1.4.0 以降） |
 | 1.0.x | `v1.0.3`（`unity` CLI 1.0.0 以降） |
-| 0.10.x | `v0.10.0`（`unity` CLI 1.0.0-beta.15 以前） |
+| 0.10.x | `v0.10.0`（`unity` CLI 1.0.0-beta.15 以前。`unity self-update --rollback` で戻せる） |
 | 0.9.x | `v0.9.2` |
 | 0.8.x | `v0.8.0` |
+
+1.1.x に対応するタグはありません。`com.unity.pipeline` を 1.2 へ上げてください。
+
+1.0.x から上げるときは、`unity` CLI を先に上げてかまいません（`v1.0.3` が、CLI 1.4.0 と `com.unity.pipeline` 1.0.0・1.2.0 の
+組み合わせで動くことを E2E で確認済み、2026-12-30）。**プラグインと Unity 側パッケージは、間を空けずに両方を上げてください。**
+`v1.0.3` のプラグインに `v1.2.0` の Unity 側パッケージを組み合わせると、EditMode のバッチ・絞り込み実行が、結果を待たずに
+「0 件」を正常終了として返します。
 
 プラグインと Unity 側パッケージは、必ず同じタグに揃えてください（両者は `unity cmd` のコマンド名・引数・応答の形で結合しています）。
 3 つの版（プラグイン・Unity 側パッケージ・`com.unity.pipeline`）と `unity` CLI の版が揃っていないと、スクリプトは
@@ -91,20 +96,20 @@ https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity
 ### 版を固定してインストールする
 
 上の手順はどちらも既定ブランチの最新を入れます。特定の版に固定するには、
-[対応表](#版番号と対応する-comunitypipeline) で選んだタグ（以下は `v1.0.3` の例）を両方に付けます。
+[対応表](#版番号と対応する-comunitypipeline) で選んだタグ（以下は `v1.2.0` の例）を両方に付けます。
 
 プラグインは、マーケットプレイスの登録時に `#<タグ>` を付けます。プラグイン本体はマーケットプレイスと同じリポジトリから
 取り出されるため、これでプラグインもそのタグの版に固定されます。
 
 ```
-/plugin marketplace add WarlockReport/unity-cli-test-runner#v1.0.3
+/plugin marketplace add WarlockReport/unity-cli-test-runner#v1.2.0
 /plugin install wr-unity-cli-tools
 ```
 
 Unity 側パッケージは、git URL の末尾に `#<タグ>` を付けます（`Packages/manifest.json` に直接書いてもかまいません）。
 
 ```
-https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity#v1.0.3
+https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity#v1.2.0
 ```
 
 固定先のタグを変えるときは、マーケットプレイスは同じ名前で 2 つ登録できないため、一度削除してから新しいタグで登録し直します
@@ -117,6 +122,25 @@ claude plugin install wr-unity-cli-tools@wr-unity-cli-tools-dev
 ```
 
 Unity 側パッケージは、git URL の `#<タグ>` を書き換えます。
+
+## 使うときの注意
+
+- **1 つの Editor で、テストを並行して流さないでください。** 実行スクリプトは、同じ Editor に残っているテスト実行を取り消してから
+  始めます。別の端末や別のセッションがテスト中なら、その実行が取り消されます
+- **未保存の変更があるシーンか、開いている Prefab Mode があると、テストを 1 件も流しません**（Prefab Mode は未変更でも）。
+  保存も破棄もしないので、Unity エディタで片付けてから流し直してください。理由は
+  [ADR-0033](docs/decisions/0033-hold-tests-on-dirty-scenes.md)・[ADR-0038](docs/decisions/0038-refuse-tests-on-unsaved-and-prefab-mode.md)
+- **PlayMode の結果が返った直後の 1〜2 秒は、`Assets/InitTestScene….unity` が残ります**（Test Framework の一時シーン。自動で消えます）。
+  直後にコミットするときは含めないでください
+- PlayMode への突入の途中で取り消したり、ほかのテスト実行が割り込んだりすると、開いていたシーンが無題のシーンに変わることが
+  あります。割り込みの後に一時シーン `InitTestScene…` が未保存のまま残ったら、破棄してかまいません
+
+### 公式の `unity-pipeline` スキルと併用するとき
+
+`com.unity.pipeline` に付属する公式の Claude Code スキル `unity-pipeline` は、テストを `unity command test run --wait` で直接流すよう
+案内しています。両方を入れているプロジェクトでは、**テストの実行とコンパイルの確認は本プラグインのスキルを優先してください**。
+直接流すと、未保存の作業の事前確認、残った実行の取り消し、結果の照合、スクリプトによる報告の生成が働きません。
+プロジェクトの `CLAUDE.md` に、どちらを使うかを書いておくことを勧めます。
 
 ## 構成
 

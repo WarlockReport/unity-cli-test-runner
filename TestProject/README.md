@@ -11,7 +11,8 @@ unity-cli-test-runner の開発・検証用の Unity プロジェクトです。
 ## 前提
 
 - Unity 6000.3.25f1（ほかの版で開くとアップグレードを求められます。版を上げる場合は `e2e/run-all.sh` で再検証してください）
-- `com.unity.pipeline` 0.9.1-exp.1
+- `com.unity.pipeline` 1.2.0、`com.unity.test-framework` 1.6.0（`Packages/manifest.json` に入っています）
+- `unity` CLI 1.4.0 以降と `jq`
 
 ## このプロジェクトの扱い
 
@@ -19,8 +20,8 @@ unity-cli-test-runner の開発・検証用の Unity プロジェクトです。
 - Unity の版は「対象とする LTS」に合わせます（現在 6000.3）。次の LTS を対象に切り替えるときは、その版でこのプロジェクトを
   開いて変換し（新しい版へは自動で変換できます。古い版へは戻せません）、`e2e/run-all.sh` を通してから
   `ProjectSettings/ProjectVersion.txt` ごとコミットします
-- `Packages/manifest.json` の `com.unity.pipeline` は、対応している最新の版にしてコミットします。対応しているほかの版
-  （たとえば 0.9.0-exp.1）でも動くことは、`bash e2e/run-all.sh --pipeline <版>` で確かめます
+- `Packages/manifest.json` の `com.unity.pipeline` は、対応している最新の版にしてコミットします。1.2.0 以降の 1.x のほかの版でも
+  動くことは、`bash e2e/run-all.sh --pipeline <版>` で確かめます
 
 ## 意図的に失敗・スキップするテストがあります
 
@@ -43,7 +44,7 @@ Test Runner で全件を実行すると、次のテストが失敗・スキッ�
 このプロジェクトを Unity で開いた状態で、リポジトリ内のどこからでも次を実行します。
 
     bash e2e/run-all.sh
-    bash e2e/run-all.sh --pipeline 0.9.0-exp.1   # com.unity.pipeline を一時的に差し替えて照合し、終了時に戻す
+    bash e2e/run-all.sh --pipeline 1.2.0   # com.unity.pipeline を一時的に差し替えて照合し、終了時に戻す
 
 終了コードは 0（全件一致）・1（不一致あり）・2（接続先が TestProject でない、または前提の段階で失敗）です。
 生の出力は `e2e/.out/` に残ります。別のプロジェクトの Editor が同時に起動していても、接続先は
@@ -59,3 +60,7 @@ Claude Code で `unity-test-runner` エージェントに次のように依頼�
 | --- | --- |
 | 「`PrefixFixture` のテストを実行して」 | `Fixtures.EditMode.PrefixFixture.Pass_Only` の 1 件だけを実行する（`PrefixFixtureExtra` を巻き込まない） |
 | 「`SameNameFixture` を EditMode で実行して」 | `Fixtures.EditMode.SameNameFixture.Pass_Only` の 1 件だけを EditMode で実行する |
+
+未保存のシーンと Prefab Mode は、E2E が開発者の作業を壊さないよう、手動で確かめます。シーンを変更したまま、または prefab を
+Prefab Mode で開いたまま（未変更でも）、`check-dirty-scenes.sh` と実行スクリプト 6 本を流します。すべて終了コード 1 になり、
+シーンと prefab の状態・ファイルの内容が前後で変わらなければ期待どおりです。
