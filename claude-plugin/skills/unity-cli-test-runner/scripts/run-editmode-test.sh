@@ -1,27 +1,29 @@
 #!/usr/bin/env bash
 #
-# unity-cli-test-runner スキルの「EditModeテスト実行」（単一テスト／単一クラス／単一アセンブリ）を
-# 1コマンドにまとめる。test status ベースライン取得 → test run --mode EditMode --async-tests →
-# test status ポーリング → 完了確認 → ベースライン比較（stale検知）→ filter の手がかり確認（testName のときだけ）、を
-# 順に実行する。流れは run-playmode-test.sh と同じで、本体は _lib.sh の run_pipeline_test_async にある。
-# unity CLI 1.0 の同期 test run は summary の無い結果のストリームしか返さないため、EditMode も非同期で起動し、
-# test status の summary 付きの結果を読む。
+# unity-cli-test-runner スキルの「EditModeテスト実行」（単一テスト／単一クラス／単一アセンブリ）を1コマンドにまとめる。
+# 残っているテスト実行の取り消し → test run --mode EditMode --async-tests の起動 → 起動の応答にある id を照合しながらの
+# test status のポーリング、を順に実行する。流れは run-playmode-test.sh と同じで、本体は _lib.sh の run_pipeline_test_async にある。
 #
 # 使い方: run-editmode-test.sh <filter> <filter-type> [timeout(既定120)] [ポーリング予算秒数(既定=timeout)]
+# 環境変数 START_WATCH_SECONDS（既定30）: 起動が busy で応答を失ったとき、実行が始まるのを見る秒数
 #
-# 前提: `unity`（Pipelineサーバー経由で起動中エディタに接続するCLI。1.0.0 以降）と `jq` がPATH上にあること。
+# 前提: `unity`（Pipelineサーバー経由で起動中エディタに接続するCLI。1.4.0 以降）と `jq` がPATH上にあること。
 #
 # 終了コード:
-#   0  結果確定（PASS/FAILは問わない）。標準出力の JSON（test status のオブジェクト。status/duration/
-#      summary{total,passed,failed,skipped,inconclusive}/results[]{fullName,status,duration,message,stackTrace}）を読み、
+#   0  結果確定（PASS/FAILは問わない）。標準出力の JSON（test status のオブジェクト。status/id/duration/
+#      summary{total,passed,failed,skipped,inconclusive,selected}/results[]{fullName,status,duration,message,stackTrace}）を読み、
 #      通常の結果報告に進んでよい
-#   1  指定した filter に一致するテストが無い（実行していない。標準出力は空。filter と filter-type を見直す）
-#   2  ハング・タイムアウト（ポーリング予算超過、一時的切断のリトライ予算超過を含む `unity cmd` 呼び出し自体の失敗）、
-#      test run が Unity 側で受理されなかった、結果を持たない終端状態（error / cancelled 等）、
+#   1  実行していない（標準出力は空）。次のどちらかで、標準エラーのメッセージで区別できる:
+#        - 指定した filter に一致するテストが無い。filter と filter-type を見直す
+#        - 未保存の変更があるシーン、または開いている Prefab Mode がある。保存するか破棄するかをユーザーに決めてもらう
+#   2  使い方の誤り（引数の不足、秒数が正の整数でない）、
+#      ハング・タイムアウト（ポーリング予算超過、`unity cmd`呼び出し自体の失敗、起動が時間内に終わらなかった場合を含む。
+#      起動が届いていて、テストが実行されている可能性もある）、起動の応答を失い、テストが実行されたかどうかを確定できない、
+#      前のテスト実行を止められなかった、結果を持たない終端状態（error / cancelled。理由は標準エラーに出る）、
 #      またはモーダルダイアログ。スキルの「ハング・タイムアウト時の対応」に従う
-#   3  版の組み合わせのずれ（コマンドまたは引数が見つからない、unity CLI が古い。標準エラーに診断が出る。
-#      再試行せず版を揃えてもらう）、または完了は検知したが結果が信用できない（前回の結果と同一＝stale の疑い、
-#      testName の手がかりが結果に無い、summary を取り出せない。標準エラーのメッセージで区別できる）
+#   3  版の組み合わせのずれ（コマンドまたは引数が見つからない、unity CLI が古い、com.unity.pipeline が古く起動の応答に id が無い、
+#      Test Framework が無い・古い。標準エラーに診断が出る。再試行せず版を揃えてもらう）、
+#      別の実行の結果を読んでいる（id が違う・無い）、または応答が想定外の形
 
 set -euo pipefail
 
