@@ -4,9 +4,9 @@
 # 単体では実行せず、各スクリプトから `source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"` で読み込んで使う。
 #
 # 一時的失敗（リトライすれば解消しうる失敗）には3種類ある。さらに、コマンドを「送れていない」ことが分かるものと、
-# 「実行されたかもしれない」もの（is_maybe_executed_failure）に分かれる。何度実行しても同じ読み取り系は
-# run_unity_cmd_resilient でどちらも再送するが、テストの起動のように二重実行を避けたい呼び出しは
-# run_unity_cmd_start を使い、後者では再送しない。
+# 「実行されたかもしれない」もの（is_maybe_executed_failure）に分かれる。何度送っても結果が変わらない呼び出し
+# （状態の照会と、--request-id で二重起動を防いでいる自前コマンドの起動）は run_unity_cmd_resilient でどちらも再送するが、
+# 本体の test run のように二重実行を避けたい呼び出しは run_unity_cmd_start を使い、後者では再送しない。
 #
 # 1. Pipelineサーバーへの到達不能
 #    ドメインリロード中（コンパイル完了後の数秒間、およびPlayModeへの遷移直後）、Unity側の
@@ -357,7 +357,8 @@ report_unity_cmd_failure() {
 #      標準出力が空なら標準エラーの理由を出す。exit_on_version_mismatch に渡す
 #   4  モーダルダイアログがエディタを塞いでいる（unity CLI の終了コード 18）。リトライしても解消しないので即座に返す
 #
-# 実行されたかもしれない失敗も再送するので、何度実行しても同じ結果になる呼び出し（状態の照会など）に使う。
+# 実行されたかもしれない失敗も再送するので、何度送っても結果が変わらない呼び出し（状態の照会、同じ --request-id での
+# 自前コマンドの起動）に使う。
 # 使い方: run_unity_cmd_resilient <timeout秒> <リトライ予算秒> <unity cmdへの引数...>
 run_unity_cmd_resilient() {
   run_unity_cmd_with_retry 0 "$@"
@@ -453,7 +454,8 @@ normalize_csv() {
 
 # run-tests-filtered-*.sh の名前付き引数を解析し、次のグローバル変数を設定する。
 #   SEL_ASSEMBLY / SEL_EXCLUDE / SEL_INCLUDE_CATEGORY / SEL_EXCLUDE_CATEGORY（カンマ区切りは normalize_csv 済み）
-#   SEL_TIMEOUT（既定300。主な用途がアセンブリ規模の実行のため）/ SEL_POLL_BUDGET（既定90。PlayMode のみ使う）
+#   SEL_TIMEOUT（既定300。主な用途がアセンブリ規模の実行のため）
+#   SEL_POLL_BUDGET（指定が無ければ空。既定はモードで違うので、各スクリプトが決める）
 # 未知のオプション・値の欠落は使い方の誤りとして exit 2、絞り込み条件が 1 つも無ければ exit 1、
 # 除く名前に引数付きケースの FullName（括弧を含む名前）があれば exit 1（いずれも戻らない）。
 # 使い方: parse_filtered_args <スクリプト名> <使い方の文字列> "$@"
@@ -465,7 +467,7 @@ parse_filtered_args() {
   SEL_INCLUDE_CATEGORY=""
   SEL_EXCLUDE_CATEGORY=""
   SEL_TIMEOUT=300
-  SEL_POLL_BUDGET=90
+  SEL_POLL_BUDGET=""
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -728,137 +730,215 @@ run_pipeline_test_async() {
   exit 0
 }
 
-# ---- 自前コマンド（wr.testrunner）の応答の扱い ----
-# 自前コマンドの応答は、Pipeline 本体の test status と同じ camelCase の形
-# {status, duration, summary:{total,passed,failed,skipped,inconclusive}, results:[{fullName,status,duration,message,stackTrace}]}
-# に、success・error・message・mode・filterApplied・requestId が加わったもの。success:false のとき unity CLI は終了コード 6 を返すが、
-# 結果は標準出力に出ているので中身で判断する。
+# ---- 残っているテスト実行の確認と取り消し ----
 
-# 自前の EditMode 同期コマンド（run_tests_batch_editmode / run_tests_filtered_editmode）の応答を確かめ、
-# 結果を標準出力に出して exit する（戻らない）。
-#   0 … 結果確定（0 件のときは <0件のときの説明> と応答の message を標準エラーに出す）
-#   2 … 呼び出し自体の失敗、Unity 側で受理されなかった（success が true でない。実行のタイムアウトを含む）、ダイアログ
-#   3 … 版のずれ（旧版 UPM パッケージの PascalCase 応答を含む）、想定外の形
-# 使い方: finish_own_editmode_result <run_unity_cmd_resilient の戻り値> <応答> <スクリプト名> <コマンド名> <0件のときの説明>
-finish_own_editmode_result() {
-  local rc="$1" raw="$2" script_name="$3" command_label="$4" zero_note="$5" payload error_message message
-  exit_on_version_mismatch "$rc" "$raw"
-  case "$rc" in
-    0|1) ;;
-    4)
-      echo "${script_name}: モーダルダイアログがエディタを塞いでいます（unity CLI がダイアログを報告しました。ハングではありません）。Unityエディタを確認し、開いているダイアログを閉じてもらってください。" >&2
-      report_unity_cmd_failure "$raw"
-      exit 2
-      ;;
-    *)
-      echo "${script_name}: ${command_label} のunity cmd呼び出し自体が失敗/タイムアウトしました（一時的なドメインリロード切断のリトライ予算超過を含む）。ハング・タイムアウト時の対応に従ってください。" >&2
-      report_unity_cmd_failure "$raw"
-      exit 2
-      ;;
-  esac
-  if ! payload="$(extract_result_payload "$raw")"; then
-    if [ "$rc" -eq 0 ]; then
-      echo "${script_name}: ${command_label} の応答を結果として読めませんでした（想定外の形）。" >&2
-      report_unity_cmd_failure "$raw"
-      exit 3
-    fi
-    echo "${script_name}: ${command_label} のunity cmd呼び出し自体が失敗しました。ハング・タイムアウト時の対応に従ってください。" >&2
-    report_unity_cmd_failure "$raw"
-    exit 2
+# ポーリングの間隔だけ眠る。短い実行をすぐ拾えるよう、開始から 10 秒までは 1 秒、以後は 3 秒にする。
+# 使い方: poll_sleep <開始時の SECONDS>
+poll_sleep() {
+  if [ $((SECONDS - $1)) -lt 10 ]; then
+    sleep 1
+  else
+    sleep 3
   fi
-  if is_legacy_upm_payload "$payload"; then
-    exit_on_version_mismatch 3 "$payload"
-  fi
-  if [ "$(printf '%s' "$payload" | jq -r '.success // empty' 2>/dev/null || true)" != "true" ]; then
-    error_message="$(printf '%s' "$payload" | jq -r '.error // .message // "(no error message)"' 2>/dev/null || echo "(no error message)")"
-    echo "${script_name}: ${command_label} がUnity側で受理されませんでした（success が true ではありません）: ${error_message}" >&2
-    exit 2
-  fi
-  if [ "$(printf '%s' "$payload" | jq -r '.summary.total // empty' 2>/dev/null || true)" = "0" ]; then
-    message="$(printf '%s' "$payload" | jq -r '.message // empty' 2>/dev/null || true)"
-    echo "${zero_note}${message:+（${message}）}" >&2
-  fi
-  printf '%s\n' "$payload"
-  exit 0
 }
 
-# 自前の PlayMode 起動コマンド（run_tests_batch_playmode / run_tests_filtered_playmode）の応答を確かめ、
-# 受理されていれば OWN_START_PAYLOAD に入れて戻る。受理されていなければ exit する（2 = 失敗・拒否・ダイアログ、3 = 版のずれ）。
-# 使い方: accept_own_playmode_start <run_unity_cmd_resilient の戻り値> <応答> <スクリプト名> <コマンド名>
-OWN_START_PAYLOAD=""
-accept_own_playmode_start() {
-  local rc="$1" raw="$2" script_name="$3" command_label="$4" error_message
+# JSON オブジェクトの最上位の値を 1 つ、文字列で標準出力に出す。無い・null・false・オブジェクトでないときは何も出さない。
+# 使い方: json_field <JSON> <キー>
+json_field() {
+  printf '%s' "$1" | jq -r --arg key "$2" 'if type == "object" then (.[$key] // empty) else empty end' 2>/dev/null || true
+}
+
+# テスト実行の状態を読み、次の 2 つに入れる。
+#   TEST_RUN_STATUS       … 指定した側（own = 自前コマンド、pipeline = 本体の test run）の status
+#   TEST_FRAMEWORK_ACTIVE … Test Framework の実行が、起動元を問わず残っていれば true（取り消し後の後片付けを含む）。
+#                           batch_test_status だけが返す値なので、本体の側を調べるときも読む
+# batch_test_status が無い・frameworkActive を返さない版では、TEST_FRAMEWORK_ACTIVE を false とする。
+# 戻り値: 0=読めた / 1=読めなかった項目がある（その項目は空・false）
+# 使い方: read_test_run_state <own|pipeline> <timeout秒>
+TEST_RUN_STATUS=""
+TEST_FRAMEWORK_ACTIVE=false
+read_test_run_state() {
+  local side="$1" timeout="$2" payload own_status=""
+  TEST_RUN_STATUS=""
+  TEST_FRAMEWORK_ACTIVE=false
+  if [ "$side" = "pipeline" ]; then
+    run_unity_cmd_capture test status --json --timeout "$timeout" >/dev/null 2>&1 || true
+    payload="$(extract_result_payload "$UNITY_CMD_OUT")" || return 1
+    TEST_RUN_STATUS="$(json_field "$payload" status)"
+  fi
+
+  run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$timeout" >/dev/null 2>&1 || true
+  if payload="$(extract_result_payload "$UNITY_CMD_OUT")"; then
+    own_status="$(json_field "$payload" status)"
+    [ "$(json_field "$payload" frameworkActive)" = "true" ] && TEST_FRAMEWORK_ACTIVE=true
+  elif [ "$side" = "own" ] || ! { [ "$UNITY_CMD_RC" -eq 13 ] || is_command_not_found "$UNITY_CMD_DIAG"; }; then
+    return 1
+  fi
+  if [ "$side" = "own" ]; then
+    TEST_RUN_STATUS="$own_status"
+  fi
+  return 0
+}
+
+# 指定した側のテスト実行が残っていれば取り消し、Test Framework の後片付けが終わるまで最大 15 秒待つ。
+# 後片付けの途中で次の実行を始めると、一時シーンの保存確認ダイアログで Editor が止まることがあるため、
+# テストを起動する前に own と pipeline の両方について呼ぶ。止められなければ exit 2 する（戻らない）。
+# 残っていない・状態を読めない・コマンドが無いときは何もせずに戻る（問題があれば、後の起動が同じ理由で失敗する）。
+# 使い方: cancel_running_tests <own|pipeline> <timeout秒> <スクリプト名>
+cancel_running_tests() {
+  local side="$1" timeout="$2" script_name="$3"
+  local wait_budget=15 started
+  # 1 回の応答待ちだけで、待つ上限を大きく超えないようにする
+  if [ "$timeout" -gt "$wait_budget" ]; then
+    timeout="$wait_budget"
+  fi
+
+  read_test_run_state "$side" "$timeout" || true
+  if [ "$TEST_RUN_STATUS" != "running" ] && [ "$TEST_FRAMEWORK_ACTIVE" != "true" ]; then
+    return 0
+  fi
+
+  echo "前のテスト実行が残っているため、取り消してから始めます（最大 ${wait_budget}秒待ちます）。" >&2
+  started=$SECONDS
+  # 指定した側が running でないのに Test Framework の実行が残っているときは、どちらの側のものか分からない
+  # （本体は、ドメインリロードで応答を失った実行を error と答えたまま残すことがある）。片方の取り消しだけを送って
+  # 待つと、もう片方の実行が残ったまま時間切れになるので、両方へ送る。残っていない側への取り消しは何も起こさない
+  if [ "$side" = "own" ] || [ "$TEST_RUN_STATUS" != "running" ]; then
+    run_unity_cmd_capture wr.testrunner batch_cancel_tests --json --timeout "$timeout" >/dev/null || true
+  fi
+  if [ "$side" = "pipeline" ] || [ "$TEST_RUN_STATUS" != "running" ]; then
+    run_unity_cmd_capture test cancel --json --timeout "$timeout" >/dev/null || true
+  fi
+
+  while [ $((SECONDS - started)) -lt "$wait_budget" ]; do
+    # PlayMode を抜けるときのドメインリロードで読めないことがある。読めない間は、止まったとはみなさない
+    if read_test_run_state "$side" "$timeout" && [ "$TEST_RUN_STATUS" != "running" ] && [ "$TEST_FRAMEWORK_ACTIVE" != "true" ]; then
+      return 0
+    fi
+    poll_sleep "$started"
+  done
+
+  echo "${script_name}: 前のテスト実行が ${wait_budget}秒以内に止まりませんでした。新しい実行は始めていません。ハング・タイムアウト時の対応に従ってください。" >&2
+  echo "  Test Runner ウィンドウから始めた実行はここからは取り消せません。終わるのを待つか、ウィンドウで取り消してもらってください。" >&2
+  report_possible_dialog
+  exit 2
+}
+
+# ---- 自前コマンド（wr.testrunner）によるテスト実行 ----
+# 起動コマンドは両モードとも running だけを返し、結果は wr.testrunner batch_test_status が返す。
+#   {status, requestId, mode, filterApplied, frameworkActive, duration, summary:{total,passed,failed,skipped,inconclusive},
+#    results:[{fullName,status,duration,message,stackTrace}]}
+# requestId は起動のときに渡した --request-id の値で、今回の実行の結果かどうかはこれで見分ける。
+# success:false のとき unity CLI は終了コード 6 を返すが、結果は標準出力に出ているので中身で判断する。
+
+# 自前の起動コマンドを 1 回（一時的失敗の間は同じ引数で繰り返し）呼び、受理されたかを確かめる。
+# Unity 側は受け付け済みの request-id では新しい実行を始めないので、どの一時的失敗でもそのまま送り直してよい。
+# 戻り値: 0=受理された / 1=前の実行が残っているため断られた（PREVIOUS_RUN_ACTIVE。待ってから送り直せる）
+# それ以外は exit する（戻らない）:
+#   1 … 未保存の変更・Prefab Mode のため実行していない（UNSAVED_CHANGES）
+#   2 … 呼び出し自体の失敗、Unity 側で受理されなかった、ダイアログ
+#   3 … 版のずれ、想定外の形
+# 使い方: start_own_test <スクリプト名> <timeout秒> <コマンド名> <コマンドの引数...>
+start_own_test() {
+  local script_name="$1" timeout="$2" command_label="wr.testrunner $3"
+  local retry_budget=15 raw rc payload error_code error_message
+  shift 2
+
+  raw="$(run_unity_cmd_resilient "$timeout" "$retry_budget" wr.testrunner "$@" --json)" && rc=0 || rc=$?
   exit_on_version_mismatch "$rc" "$raw"
   if [ "$rc" -eq 4 ]; then
     echo "${script_name}: モーダルダイアログがエディタを塞いでいます（unity CLI がダイアログを報告しました。ハングではありません）。Unityエディタを確認し、開いているダイアログを閉じてもらってください。" >&2
     report_unity_cmd_failure "$raw"
     exit 2
   fi
-  if ! OWN_START_PAYLOAD="$(extract_result_payload "$raw")"; then
-    echo "${script_name}: ${command_label} のunity cmd呼び出し自体が失敗/タイムアウトしました（一時的なドメインリロード切断のリトライ予算超過を含む）。ハング・タイムアウト時の対応に従ってください。" >&2
+
+  if ! payload="$(extract_result_payload "$raw")"; then
+    if [ "$rc" -eq 0 ]; then
+      echo "${script_name}: ${command_label} の応答を読めませんでした（想定外の形）。" >&2
+      report_unity_cmd_failure "$raw"
+      exit 3
+    fi
+    if is_queued_behind_other_command "$raw"; then
+      echo "${script_name}: テストを起動できませんでした。ハング・タイムアウト時の対応に従ってください。" >&2
+      report_queued_behind_other_command "$command_label"
+      exit 2
+    fi
+    # Unity が受け取った後に失敗した可能性があるので、受理されなかったとも、実行されていないとも言い切らない
+    echo "${script_name}: ${command_label} の unity cmd 呼び出しが失敗/タイムアウトしました（一時的な切断のリトライ予算超過を含む）。起動が Unity に届き、テストが実行されている可能性があります。ハング・タイムアウト時の対応に従ってください。" >&2
+    if is_main_thread_timeout "$raw"; then
+      report_possible_dialog
+    fi
     report_unity_cmd_failure "$raw"
     exit 2
   fi
-  if is_legacy_upm_payload "$OWN_START_PAYLOAD"; then
-    exit_on_version_mismatch 3 "$OWN_START_PAYLOAD"
+
+  if is_legacy_upm_payload "$payload"; then
+    exit_on_version_mismatch 3 "$payload"
   fi
-  if [ "$(printf '%s' "$OWN_START_PAYLOAD" | jq -r '.success // empty' 2>/dev/null || true)" != "true" ]; then
-    error_message="$(printf '%s' "$OWN_START_PAYLOAD" | jq -r '.error // .message // "(no error message)"' 2>/dev/null || echo "(no error message)")"
-    echo "${script_name}: ${command_label} がUnity側で受理されませんでした（success が true ではありません）: ${error_message}" >&2
-    exit 2
+  if [ "$(json_field "$payload" success)" = "true" ]; then
+    return 0
   fi
+
+  error_code="$(json_field "$payload" errorCode)"
+  error_message="$(json_field "$payload" error)"
+  case "$error_code" in
+    PREVIOUS_RUN_ACTIVE)
+      echo "${command_label} は、前のテスト実行が終わっていないため始められませんでした: ${error_message}" >&2
+      return 1
+      ;;
+    UNSAVED_CHANGES)
+      echo "${script_name}: ${error_message:-未保存の変更があるため、テストを実行していません。}" >&2
+      exit 1
+      ;;
+  esac
+  echo "${script_name}: ${command_label} がUnity側で受理されませんでした（success が true ではありません）: ${error_message:-(no error message)}" >&2
+  exit 2
 }
 
-# wr.testrunner batch_test_status を 1 回読み、正規化した結果（jq -cS）を標準出力に出す。読めなければ何も出さない。
-# 起動前のベースライン（同じ指定の連続実行で前回の結果を取り違えないための比較元）に使う。
-read_own_batch_baseline() {
-  local timeout="$1" payload
-  run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$timeout" >/dev/null 2>&1 || true
-  payload="$(extract_result_payload "$UNITY_CMD_OUT")" || return 0
-  printf '%s' "$payload" | jq -cS . 2>/dev/null || true
-}
+# batch_test_status を予算まで読み、今回の実行の結果を OWN_TEST_RESULT に入れて戻る。結果を得られなければ exit する（戻らない）:
+#   2 … 予算超過、結果を持たない終端状態（error / cancelled / failed）、一時的でない失敗、ダイアログ
+#   3 … 別の実行の状態を読んでいる（requestId が違う・無い）、結果が想定外の形、版のずれ
+# 予算は眠った回数ではなく経過時間で測る。応答に時間がかかると、回数では予算を大きく超えるため。
+# 使い方: wait_own_test_result <スクリプト名> <ポーリング予算秒> <request-id>
+OWN_TEST_RESULT=""
+wait_own_test_result() {
+  local script_name="$1" poll_budget="$2" request_id="$3"
+  local status_label="wr.testrunner batch_test_status"
+  local started=$SECONDS call_timeout rc payload status="" status_id message last_failure=""
 
-# wr.testrunner batch_test_status をポーリングし、完了した結果を OWN_STATUS_PAYLOAD（整形済み）と
-# OWN_STATUS_NORMALIZED（jq -cS）に入れて戻る。完了しなければ exit する（戻らない）:
-#   2 … 予算超過、呼び出し自体の失敗、結果を持たない終端状態（error / cancelled）、ダイアログ
-#   3 … 版のずれ（旧版 UPM パッケージの PascalCase 応答を含む）
-# 完了状態でもベースラインと同一の間は、起動前の結果を読んでいるとみなして待ち続ける（予算を使い切ったら呼び出し元が
-# OWN_STATUS_SEEN_CHANGE=0 を見て stale と判定する）。ベースラインと異なる応答を一度でも観測した後の完了は、同一でも受け入れる。
-# 使い方: poll_own_batch_status <timeout秒> <ポーリング予算秒> <ベースライン（正規化済み。無ければ空）> <スクリプト名>
-OWN_STATUS_PAYLOAD=""
-OWN_STATUS_NORMALIZED=""
-OWN_STATUS_SEEN_CHANGE=0
-poll_own_batch_status() {
-  local timeout="$1" poll_budget="$2" baseline="$3" script_name="$4"
-  local poll_interval=3 elapsed=0 rc payload status message normalized seen_change=0
-  OWN_STATUS_PAYLOAD=""
-  OWN_STATUS_NORMALIZED=""
-  OWN_STATUS_SEEN_CHANGE=0
-  status=""
-  while [ "$elapsed" -lt "$poll_budget" ]; do
-    run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$timeout" >/dev/null 2>&1 && rc=0 || rc=$?
+  while [ $((SECONDS - started)) -lt "$poll_budget" ]; do
+    # 1 回の応答待ちは残りの予算までにする。短すぎて正常な応答を切らないよう 5 秒、照会としての上限は 30 秒
+    call_timeout=$((poll_budget - (SECONDS - started)))
+    [ "$call_timeout" -ge 5 ] || call_timeout=5
+    [ "$call_timeout" -le 30 ] || call_timeout=30
+
+    last_failure=""
+    run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$call_timeout" >/dev/null 2>&1 && rc=0 || rc=$?
     if payload="$(extract_result_payload "$UNITY_CMD_OUT")"; then
       if is_legacy_upm_payload "$payload"; then
         exit_on_version_mismatch 3 "$payload"
       fi
-      status="$(printf '%s' "$payload" | jq -r 'if type == "object" then (.status // empty) else empty end' 2>/dev/null || true)"
-      normalized="$(printf '%s' "$payload" | jq -cS .)"
-      # 起動後にベースラインと異なる応答（running 等）を一度でも観測したら、その後の完了は前回と同一でも今回の結果とみなす
-      if [ -z "$baseline" ] || [ "$normalized" != "$baseline" ]; then
-        seen_change=1
+      status="$(json_field "$payload" status)"
+      status_id="$(json_field "$payload" requestId)"
+      if [ "$status_id" != "$request_id" ] && { [ -n "$status_id" ] || [ "$status" = "completed" ]; }; then
+        echo "${script_name}: ${status_label} の requestId（${status_id:-なし}）が、起動に渡した request-id（${request_id}）と一致しません。別の実行の状態を読んでいるため、結果として扱いません。" >&2
+        printf '%s\n' "$payload"
+        exit 3
       fi
       case "$status" in
         completed)
-          OWN_STATUS_PAYLOAD="$payload"
-          OWN_STATUS_NORMALIZED="$normalized"
-          if [ "$seen_change" -eq 1 ]; then
-            OWN_STATUS_SEEN_CHANGE=1
-            return 0
+          if ! printf '%s' "$payload" | jq -e '(.summary | type) == "object" and (.results | type) == "array"' >/dev/null 2>&1; then
+            echo "${script_name}: ${status_label} の結果から summary / results を取り出せませんでした（想定外の形）。" >&2
+            printf '%s\n' "$payload"
+            exit 3
           fi
+          OWN_TEST_RESULT="$payload"
+          return 0
           ;;
-        error|failed|cancelled)
-          message="$(printf '%s' "$payload" | jq -r '.message // .error // empty' 2>/dev/null || true)"
-          echo "${script_name}: wr.testrunner batch_test_status が結果を持たない終端状態（status=${status}${message:+、${message}}）になりました。ハング・タイムアウト時の対応に従ってください。" >&2
+        error|cancelled|failed)
+          message="$(json_field "$payload" message)"
+          echo "${script_name}: テスト実行が結果を持たない終端状態（status=${status}）になりました${message:+: ${message}}" >&2
+          echo "  ハング・タイムアウト時の対応に従ってください。" >&2
           printf '%s\n' "$payload"
           exit 2
           ;;
@@ -869,19 +949,75 @@ poll_own_batch_status() {
       exit 2
     elif [ "$rc" -eq 13 ] || is_command_not_found "$UNITY_CMD_DIAG"; then
       exit_on_version_mismatch 3 "${UNITY_CMD_OUT:-$UNITY_CMD_ERR}"
-    elif [ "$rc" -ne 0 ] && ! is_transient_failure "$UNITY_CMD_DIAG"; then
-      echo "${script_name}: wr.testrunner batch_test_status が失敗/タイムアウトしました。ハング・タイムアウト時の対応に従ってください。" >&2
-      report_unity_cmd_failure "${UNITY_CMD_OUT:-$UNITY_CMD_ERR}" "$UNITY_CMD_RC"
-      exit 2
+    elif [ "$rc" -ne 0 ]; then
+      last_failure="${UNITY_CMD_OUT:-$UNITY_CMD_ERR}"
+      # 応答待ちの上限はこの関数が短く決めたものなので、その時間切れは失敗とせず、次の読み取りに任せる
+      if ! is_transient_failure "$UNITY_CMD_DIAG" && ! is_main_thread_timeout "$UNITY_CMD_DIAG"; then
+        echo "${script_name}: ${status_label} が失敗しました。ハング・タイムアウト時の対応に従ってください。" >&2
+        report_unity_cmd_failure "$last_failure" "$rc"
+        exit 2
+      fi
     fi
     # PlayMode 突入直後などのドメインリロードによる一時的な切断・busy、中身を読めない応答は、予算内で待ち続ける
-    sleep "$poll_interval"
-    elapsed=$((elapsed + poll_interval))
+    poll_sleep "$started"
   done
-  if [ -n "$OWN_STATUS_PAYLOAD" ]; then
-    # 完了状態だがベースラインと同一のまま予算を使い切った。判定（stale）は呼び出し元が行う
-    return 0
+
+  echo "${script_name}: テスト実行が${poll_budget}秒以内に完了状態になりませんでした（最終状態: ${status:-不明}）。ハング・タイムアウト時の対応に従ってください。" >&2
+  if [ -n "$last_failure" ]; then
+    report_unity_cmd_failure "$last_failure" "$rc"
   fi
-  echo "${script_name}: wr.testrunner batch_test_status が${poll_budget}秒以内に完了状態になりませんでした（最終状態: ${status:-不明}）。ハング・タイムアウト時の対応に従ってください。" >&2
   exit 2
+}
+
+# 自前コマンドでテストを実行し、結果（batch_test_status のオブジェクト）を標準出力に出して exit する（戻らない）。
+# 残っている実行の取り消し → 起動 → requestId で照合しながらのポーリング → 見つからない名前の案内、の順に行う。
+# 終了コード:
+#   0  結果確定（PASS/FAIL は問わない。0 件・見つからない名前は標準エラーに出す）
+#   1  未保存の変更があるシーン・開いている Prefab Mode があるため、実行していない
+#   2  ハング・タイムアウト、Unity 側で受理されなかった、結果を持たない終端状態、前の実行を止められない、ダイアログ
+#   3  版の組み合わせのずれ、別の実行の結果を読んでいる、応答が想定外の形
+# 使い方: run_own_test_async <スクリプト名> <コマンド名> <timeout秒> <ポーリング予算秒> <0件のときの説明> \
+#           <確かめる名前のCSV。無ければ空> <コマンドの引数...>
+run_own_test_async() {
+  local script_name="$1" command_name="$2" timeout="$3" poll_budget="$4" zero_note="$5" expected_names="$6"
+  local request_id missing
+  shift 6
+
+  echo "[1/3] 残っているテスト実行を確認" >&2
+  cancel_running_tests own "$timeout" "$script_name"
+  cancel_running_tests pipeline "$timeout" "$script_name"
+
+  # 送り直しのときも作り直さない。別の id で送ると、応答だけが失われた起動と合わせて二重に実行される
+  request_id="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  echo "[2/3] wr.testrunner ${command_name} を起動（request-id ${request_id}）" >&2
+  if ! start_own_test "$script_name" "$timeout" "$command_name" "$@" --request-id "$request_id"; then
+    cancel_running_tests own "$timeout" "$script_name"
+    cancel_running_tests pipeline "$timeout" "$script_name"
+    if ! start_own_test "$script_name" "$timeout" "$command_name" "$@" --request-id "$request_id"; then
+      echo "${script_name}: 前のテスト実行が終わらないため、テストを実行していません。ハング・タイムアウト時の対応に従ってください。" >&2
+      exit 2
+    fi
+  fi
+
+  echo "[3/3] wr.testrunner batch_test_status をポーリング（予算 ${poll_budget}秒）" >&2
+  wait_own_test_result "$script_name" "$poll_budget" "$request_id"
+
+  if printf '%s' "$OWN_TEST_RESULT" | jq -e '.summary.total == 0' >/dev/null 2>&1; then
+    echo "$zero_note" >&2
+  fi
+  # 名前の直後に続いてよいのは「(」（引数付きのケース・フィクスチャ）と「.」（クラスの中のテスト）だけ。
+  # 境界を決めないと、名前の先頭が同じだけの別のテストを見つけたことにしてしまう
+  missing="$(printf '%s' "$OWN_TEST_RESULT" | jq -r --arg names "$(normalize_csv "$expected_names")" '
+    [.results[] | .fullName? // "" | tostring] as $found
+    | $names | split(",")[] as $name
+    | select(any($found[]; . == $name or startswith($name + "(") or startswith($name + ".")) | not)
+    | $name
+  ')"
+  if [ -n "$missing" ]; then
+    echo "指定した完全名のうち、次の名前が結果に見つかりません（実行されていません）。名前の綴りとモードを確かめてください。" >&2
+    sed 's/^/  /' <<<"$missing" >&2
+  fi
+
+  printf '%s\n' "$OWN_TEST_RESULT"
+  exit 0
 }
