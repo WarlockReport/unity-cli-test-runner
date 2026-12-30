@@ -41,7 +41,7 @@
 | [0033](0033-hold-tests-on-dirty-scenes.md) | dirty なシーンを保存せず、テストを保留する | Accepted (2026-12-19) |
 | [0034](0034-dialog-detection-by-failure-reason.md) | 失敗の理由を見てダイアログと判別し、前のコマンド待ちをダイアログと取り違えない | Accepted (2026-12-19) |
 | [0035](0035-no-pipe-into-early-exit-reader.md) | 文字列の判定で、途中で読むのをやめる読み手へパイプしない | Accepted (2026-12-24) |
-| [0036](0036-pipeline-1.2-only.md) | `com.unity.pipeline` 1.2.x と `unity` CLI 1.4 以降の専用にする | Accepted (2026-12-30) |
+| [0036](0036-pipeline-1.2-only.md) | `com.unity.pipeline` 1.2 以降の 1.x と `unity` CLI 1.4 以降の専用にする | Accepted (2026-12-30) |
 | [0037](0037-idempotent-test-start.md) | テストの起動を実行の id で冪等にし、結果を id で照合する | Accepted (2026-12-30) |
 | [0038](0038-refuse-tests-on-unsaved-and-prefab-mode.md) | Prefab Mode と未保存の変更があれば、テストの起動を断る | Accepted (2026-12-30) |
 | [0039](0039-keep-background-editor-ticking.md) | 自前のテスト実行中は、背面の Editor を動かし続ける | Accepted (2026-12-30) |

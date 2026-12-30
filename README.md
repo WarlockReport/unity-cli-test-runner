@@ -9,11 +9,12 @@
 - `unity` CLI（**1.4.0 以降**）と `jq` が PATH 上にあること。古い CLI ではスクリプトが「unity CLI を 1.4.0 以降に上げる」
   案内を出して終了コード 3 で止まる（`unity self-update` で上げる）
 - 対象 Unity プロジェクトが **Unity 6000.3（LTS）** であること。対象とする Unity は LTS の版に限り、現在は 6000.3 だけで検証している
-- 対象 Unity プロジェクトに `com.unity.pipeline` パッケージ（**1.2.0 以降の 1.x**）が導入済みであること
+- 対象 Unity プロジェクトに `com.unity.pipeline` パッケージ（**1.2.0 以降の 1.x**）が導入済みであること。
+  検証したのは 1.2.x で、1.3 以降の 1.x も入るが未検証
 - 対象 Unity プロジェクトに `com.unity.test-framework` パッケージ（**1.4.0 以降**）が導入済みであること。`com.unity.pipeline` 1.2 は
   これを依存に含まないため、入っていなければ別に入れる
 
-1.2 系だけに対応している理由は [ADR-0036](docs/decisions/0036-pipeline-1.2-only.md) を参照してください。
+1.2.0 より古い版に対応しない理由は [ADR-0036](docs/decisions/0036-pipeline-1.2-only.md) を参照してください。
 **古い版の `com.unity.pipeline` を使い続ける場合は、プラグインと Unity 側パッケージの両方を、下の対応表のタグに固定してください。**
 
 ## 版番号と対応する `com.unity.pipeline`
@@ -25,7 +26,7 @@ Claude Code プラグインと Unity 側パッケージは同じ版番号で揃�
 
 | `com.unity.pipeline` | 使うタグ |
 | --- | --- |
-| 1.2.x | `v1.2.0`（`unity` CLI 1.4.0 以降） |
+| 1.2.x（1.3 以降の 1.x は未検証） | `v1.2.0`（`unity` CLI 1.4.0 以降） |
 | 1.0.x | `v1.0.3`（`unity` CLI 1.0.0 以降） |
 | 0.10.x | `v0.10.0`（`unity` CLI 1.0.0-beta.15 以前。`unity self-update --rollback` で戻せる） |
 | 0.9.x | `v0.9.2` |
@@ -39,7 +40,7 @@ Claude Code プラグインと Unity 側パッケージは同じ版番号で揃�
 プラグインの更新を促す文を出して終了コード 2 で止まります。
 
 プラグインと Unity 側パッケージは、必ず同じタグに揃えてください（両者は `unity cmd` のコマンド名・引数・応答の形で結合しています）。
-3 つの版（プラグイン・Unity 側パッケージ・`com.unity.pipeline`）と `unity` CLI の版が揃っていないと、スクリプトは
+`v1.2.0` のプラグインのスクリプトは、ほかの版（Unity 側パッケージ・`com.unity.pipeline`・`unity` CLI）が古いと、
 版のずれの診断（版の組み合わせを揃える、CLI を上げる、Unity 側パッケージを上げる、のいずれか）を出して終了コード 3 で止まります。
 
 ## インストール

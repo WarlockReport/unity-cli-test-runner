@@ -1,4 +1,4 @@
-# ADR-0036: `com.unity.pipeline` 1.2.x と `unity` CLI 1.4 以降の専用にする
+# ADR-0036: `com.unity.pipeline` 1.2 以降の 1.x と `unity` CLI 1.4 以降の専用にする
 
 ## Status
 
@@ -32,6 +32,7 @@ Accepted (2026-12-30)
 ## Decision
 
 1. **Pipeline 1.2.0 以降の 1.x、CLI 1.4.0 以降、Test Framework 1.4.0 以降の専用にする**。
+   検証したのは 1.2.x で、1.3 以降の 1.x も入るが未検証。
    [ADR-0024](0024-version-aligned-with-pipeline.md) の規則どおり、版は 3 箇所とも 1.2.0 にする
 2. **Test Framework の下限は 1.4.0**。Pipeline 本体の下限は 1.1.33 だが、実行の取り消しに使う `TestRunnerApi.CancelTestRun` が 1.4.0 で
    入ったため（[ADR-0037](0037-idempotent-test-start.md)）
