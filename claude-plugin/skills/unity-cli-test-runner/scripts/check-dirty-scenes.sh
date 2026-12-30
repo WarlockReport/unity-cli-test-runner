@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# unity-cli-test-runner スキルの「4. 未保存シーンの確認」ステップを1コマンドにまとめる。
+# unity-cli-test-runner スキルの「4. 未保存シーンと Prefab Mode の確認」ステップを1コマンドにまとめる。
 # 自前コマンド `unity cmd wr.testrunner unsaved_state --json` で、未保存の変更がある（dirty な）シーンと
 # 開いている Prefab Mode を取り、どちらかがあるかどうかを終了コードで返す。あっても保存も破棄もせず、
 # Prefab Mode も閉じない。

@@ -45,16 +45,18 @@ https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity
 起動コマンド 4 本は、EditMode・PlayMode とも起動だけして `result: "running"` を返します。結果は `batch_test_status` をポーリングして
 読みます。PlayMode の 2 本には `--async-tests true` が必須です。
 
-- `--request-id <ID>`: 実行を識別する ID。省略すると自動で作り、応答の `requestId` に入れます。`batch_test_status` の `requestId` と
-  照合してください。直近の実行と同じ ID で送り直すと、新しい実行を始めずに受け付け済みの応答を返すので、
-  応答を受け取れなかったときにそのまま送り直せます
+- `--request-id <ID>`: 実行を識別する ID。EditMode の 2 本では必ず渡します（無ければ、テストを始めずに断ります）。PlayMode の 2 本は、
+  省略すると自動で作ります。応答の `requestId` に入るので、`batch_test_status` の `requestId` と照合してください。
+  直近の実行と同じ ID で送り直すと、新しい実行を始めずに受け付け済みの応答を返すので、応答を受け取れなかったときに
+  そのまま送り直せます
 - `--timeout <秒>`: EditMode の 2 本では、テストの実行を打ち切る秒数にもなります（既定 300）。PlayMode の 2 本は打ち切りません
 - 実行の間は、Editor のウィンドウが背面にあっても更新が続くようにします。`com.unity.pipeline` の auto-tick の設定は変えません
 
-起動を断ったときは `success: false` で、`error` に理由が入ります。次の 2 つは `errorCode` で見分けられます。
+起動を断ったときは `success: false` で、`error` に理由が入ります。次の 3 つは `errorCode` で見分けられます。
 
 | `errorCode` | 意味 |
 | --- | --- |
+| `REQUEST_ID_REQUIRED` | EditMode の起動に `--request-id` が無い。Claude Code プラグインが 1.0.3 以前なら、1.2.0 以降に上げる |
 | `UNSAVED_CHANGES` | 未保存の変更があるシーンか、開いている Prefab Mode がある。何も変えずに断る |
 | `PREVIOUS_RUN_ACTIVE` | Test Framework の前の実行が終わっていない。前の実行が本パッケージのものなら、取り消したうえで断る。`batch_test_status` の `frameworkActive` が `false` になってから送り直す |
 

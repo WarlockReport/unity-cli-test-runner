@@ -19,7 +19,7 @@
 #
 # 終了コード:
 #   0  `unity cmd editor status` が成功し、状態(.status)が "ready"
-#   1  `unity cmd editor status` は成功したが、状態が "ready" 以外（生の値を標準出力に出す。
+#   1  `unity cmd editor status` は成功したが、状態が "ready" 以外（生の値を標準エラーに出す。標準出力は空。
 #      未知の状態値を決め打ちで再試行せず報告する）。モーダルダイアログがメインスレッドを塞いでいる場合
 #      （unity CLI の終了コード 18、または editor status がタイムアウトし script recompile_status は応答した場合）と、
 #      前のコマンドが終わっていないため editor status（またはダイアログ判別の script recompile_status）を始められなかった場合も

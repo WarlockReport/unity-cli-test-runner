@@ -4,14 +4,15 @@ All notable changes to this package are documented in this file.
 
 ## [1.2.0] - 2026-12-30
 
-Claude Code プラグインも必ず 1.2.0 に揃えること。1.0.3 以前のプラグインと組み合わせると、EditMode のバッチ・絞り込み実行が、
-結果を待たずに「0 件」を正常終了として返す（下の非同期化のため）。
+Claude Code プラグインも必ず 1.2.0 に揃えること。1.0.3 以前のプラグインと組み合わせると、EditMode のバッチ・絞り込み実行は、
+テストを流さず、プラグインの更新を促す文を出して終了コード 2 で止まる（下の非同期化のため）。
 
 ### Changed
 
 - **（破壊的変更）EditMode のコマンドを非同期にした**: `run_tests_batch_editmode` / `run_tests_filtered_editmode` は、PlayMode と同じく
   起動だけして `result: "running"` を返す。結果は `batch_test_status` をポーリングして読む。同期のままでは、応答を失ったときに
-  結果を取り戻せず、送り直すと二重に実行されるため
+  結果を取り戻せず、送り直すと二重に実行されるため。この 2 本は `--request-id` が無いと、テストを始めずに断る
+  （`errorCode: "REQUEST_ID_REQUIRED"`）。同期を前提にした古いプラグインが、起動の応答を「0 件」の結果と読むのを防ぐため
 - **（破壊的変更）`com.unity.pipeline` 1.2.0 以降と `com.unity.test-framework` 1.4.0 以降が必須になった**: どちらかが無いか古い
   プロジェクトでは、本パッケージのコードはコンパイル対象から外れる。`com.unity.pipeline` 1.0.x を使い続ける場合は `#v1.0.3` に固定する。
   1.1.x に対応する版は無いので、1.2 へ上げる

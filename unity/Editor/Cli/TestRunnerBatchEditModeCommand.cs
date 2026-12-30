@@ -12,8 +12,15 @@ namespace TestRunnerCli
             [CliArg("full-names", "実行する完全名(FullName)のカンマ区切りリスト", Required = true)] string fullNames,
             // Pipeline は double 型の timeout にだけ、CLI の --timeout の残り秒数を渡す
             [CliArg("timeout", "テストの実行を打ち切るまでの秒数(既定300)")] double timeout = 300,
-            [CliArg("request-id", "実行を識別するID。同じIDで送り直すと、新しい実行を始めずに受け付け済みの応答を返す。省略時は自動で作る")] string requestId = null)
+            [CliArg("request-id", "実行を識別するID。同じIDで送り直すと、新しい実行を始めずに受け付け済みの応答を返す。省略すると、テストを始めずに断る")] string requestId = null)
         {
+            // ほかの確認や前の実行の取り消しより先に断る
+            var rejection = TestRunnerCliUtility.RejectMissingRequestId("run_tests_batch_editmode", requestId);
+            if (rejection != null)
+            {
+                return rejection;
+            }
+
             var names = TestRunnerCliUtility.ParseFullNames(fullNames);
             if (names.Length == 0)
             {
