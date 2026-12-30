@@ -9,7 +9,7 @@ namespace TestRunnerCli
     /// <see cref="TestRunnerBatchRunner"/>を呼ぶだけ。</summary>
     public static class TestRunnerBatchPlayModeCommands
     {
-        [CliCommand("wr.testrunner", "run_tests_batch_playmode", "複数の完全名(FullName)をカンマ区切りで受け取り、1回のExecuteでPlayModeテストをまとめて非同期実行する。完了確認はwr.testrunner batch_test_statusをポーリングする。", MainThreadRequired = true, Tags = new[] { "tests" })]
+        [CliCommand("wr.testrunner", "run_tests_batch_playmode", "複数の完全名(FullName)をカンマ区切りで受け取り、1回のExecuteでPlayModeテストをまとめて非同期実行する。完了確認はwr.testrunner batch_test_statusをポーリングし、応答とステータスのrequestIdを照合する。", MainThreadRequired = true, Tags = new[] { "tests" })]
         public static TestExecutionResponse RunTestsBatchPlayMode(
             [CliArg("full-names", "実行する完全名(FullName)のカンマ区切りリスト", Required = true)] string fullNames,
             [CliArg("async-tests", "非同期実行するかどうか。PlayModeはPlay Mode突入でドメインリロードが発生するため、falseのままではエラーになる。", Required = true)] bool asyncTests = false,

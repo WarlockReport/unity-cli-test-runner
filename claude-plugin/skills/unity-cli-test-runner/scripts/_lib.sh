@@ -116,7 +116,8 @@ is_command_not_found() {
   grep -qE 'Command Not Found|No command named|has no parameter --' <<<"$raw"
 }
 
-# テスト系のコマンドが「com.unity.test-framework が要る」と答えた応答かどうか（未導入、または 1.1.33 より古い）。
+# テスト系のコマンドが「com.unity.test-framework が要る」と答えた応答かどうか（未導入、または古い）。
+# Pipeline 本体の下限は 1.1.33 だが、自前コマンドは 1.4.0 以降を前提にするため、案内では 1.4.0 以降を求める。
 # リトライしても解消しないので、版の組み合わせのずれとして扱う。
 is_test_framework_missing() {
   local raw="$1"
@@ -179,11 +180,11 @@ exit_on_version_mismatch() {
     echo "  リトライでは解消しません。UPM パッケージ（com.warlockreport.unity-cli-test-runner）を v1.2.0 以降に上げてもらってください。" >&2
   elif is_test_framework_missing "$raw"; then
     echo "テスト系のコマンドに必要な com.unity.test-framework がプロジェクトに無いか、古い版です。" >&2
-    echo "  リトライでは解消しません。com.unity.test-framework 1.1.33 以降をプロジェクトに入れてもらってください。" >&2
+    echo "  リトライでは解消しません。com.unity.test-framework 1.4.0 以降をプロジェクトに入れてもらってください。" >&2
   else
     echo "unity cmd がコマンドまたは引数を見つけられませんでした。プラグイン・UPMパッケージ（com.warlockreport.unity-cli-test-runner）・com.unity.pipeline の版の組み合わせが揃っていない可能性が高いです。" >&2
     echo "  リトライでは解消しません。README の「版番号と対応する com.unity.pipeline」の表で、3つの版を揃えてもらってください。" >&2
-    echo "  あわせて、com.unity.test-framework 1.1.33 以降がプロジェクトに入っているかも確認してもらってください。" >&2
+    echo "  あわせて、com.unity.test-framework 1.4.0 以降がプロジェクトに入っているかも確認してもらってください。" >&2
   fi
   report_unity_cmd_failure "$raw"
   echo "$raw"

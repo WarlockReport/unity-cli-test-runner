@@ -146,8 +146,22 @@ namespace TestRunnerCli
             StopTracking();
 
             var collector = new TestResultCollector(attachedMidRun);
-            collector.OnRunFinished = () => Finish(CreateCompletedStatus(request, collector));
-            collector.OnRunFailed = message => Finish(CreateMessageStatus("error", request, message));
+            // 通知は別の実行のものでも届くため、結果として書く前に割り込みが無いことを確かめる。
+            // 通知を出した実行は、その時点ではまだ実行中として一覧に残っている
+            collector.OnRunFinished = () =>
+            {
+                if (!EndIfInterrupted(request))
+                {
+                    Finish(CreateCompletedStatus(request, collector));
+                }
+            };
+            collector.OnRunFailed = message =>
+            {
+                if (!EndIfInterrupted(request))
+                {
+                    Finish(CreateMessageStatus("error", request, message));
+                }
+            };
 
             _activeRequest = request;
             _activeCollector = collector;
@@ -199,11 +213,28 @@ namespace TestRunnerCli
             return accepted;
         }
 
-        /// <summary>完了通知だけでは終わらない実行（期限切れ・通知の無い終わり方）を見つけて終わらせる。</summary>
+        /// <summary>別の実行が割り込んでいたら、今の実行を取り消して error で終わらせる。
+        /// Pipeline 本体の test run や Test Runner ウィンドウは、実行中かどうかを確かめずに次を始める。
+        /// 通知からはどちらの実行のものか見分けられず、相手の結果を今回の結果として書きかねないため、確定をあきらめる。
+        /// 相手の実行には触らない。</summary>
+        /// <returns>割り込みがあって終わらせたら true。</returns>
+        private static bool EndIfInterrupted(BatchTestRequest request)
+        {
+            if (!TestFrameworkRunState.HasOtherRun(request.runId))
+            {
+                return false;
+            }
+
+            CancelRun(request, CreateMessageStatus("error", request,
+                "別のテスト実行が割り込んだため、結果を確定できません。割り込んだ実行が終わってから、実行し直してください。"));
+            return true;
+        }
+
+        /// <summary>完了通知だけでは終わらない実行（割り込み・期限切れ・通知の無い終わり方）を見つけて終わらせる。</summary>
         private static void Monitor()
         {
             var request = _activeRequest;
-            if (request == null)
+            if (request == null || EndIfInterrupted(request))
             {
                 return;
             }

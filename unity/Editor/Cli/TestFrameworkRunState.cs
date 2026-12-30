@@ -1,5 +1,6 @@
 #if TESTRUNNER_CLI_AVAILABLE
 using System;
+using System.Collections;
 using System.Reflection;
 using UnityEditor;
 using UnityEditor.TestTools.TestRunner.Api;
@@ -8,7 +9,8 @@ using UnityEngine;
 namespace TestRunnerCli
 {
     /// <summary>Unity Test Framework が実行中（取り消し後の後片付けを含む）かどうかを読む。
-    /// 判定に使う TestRunnerApi.IsRunActive / IsRunning は internal なので、リフレクションで呼ぶ。
+    /// 判定に使う TestRunnerApi.IsRunActive / IsRunning と実行の一覧（TestJobDataHolder）は internal なので、
+    /// リフレクションで呼ぶ。
     ///
     /// 取り消した実行の後片付けが終わる前に次の実行を始めると、一時シーンの保存確認ダイアログで Editor が
     /// 止まることがあるため、次を始めてよいかをこの値で判断する。</summary>
@@ -21,6 +23,9 @@ namespace TestRunnerCli
 
         private static readonly Func<bool> _isRunActive = FindApi<Func<bool>>("IsRunActive");
         private static readonly Func<string, bool> _isRunning = FindApi<Func<string, bool>>("IsRunning", typeof(string));
+
+        /// <summary>指定した ID 以外に実行中のものがあるかどうかを読む関数。内部の型を 1 つでも読めない版では null。</summary>
+        private static readonly Func<string, bool> _hasOtherRun = CreateOtherRunReader();
 
         /// <summary>最後にメインスレッドで読んだ値。ドメインリロードの直後で一度も読んでいない間は true にしておく。
         /// 後片付けの途中のリロードを「もう終わった」と伝えて、早すぎる次の実行を招かないためである。</summary>
@@ -64,6 +69,17 @@ namespace TestRunnerCli
             return _isRunning != null && !string.IsNullOrEmpty(runId) && !_isRunning(runId);
         }
 
+        /// <summary>指定した実行のほかに、Test Framework で実行中のもの（後片付けを含む）があるかどうか。
+        /// ID が無い・読めない版では自他を見分けられないので false。メインスレッド専用。
+        ///
+        /// 自前の実行は、ほかの実行が残っていないことを <see cref="Refresh"/> で確かめてから始めるため、
+        /// ここで見つかるのは後から始まった実行に限られる。その確認ができない版では、前の実行の後片付けを
+        /// 割り込みと取り違えうるので判定しない。</summary>
+        internal static bool HasOtherRun(string runId)
+        {
+            return _isRunActive != null && _hasOtherRun != null && !string.IsNullOrEmpty(runId) && _hasOtherRun(runId);
+        }
+
         private static void Watch()
         {
             if (EditorApplication.timeSinceStartup < _nextWatchTime)
@@ -84,6 +100,36 @@ namespace TestRunnerCli
                 parameterTypes,
                 null);
             return method == null ? null : (T)Delegate.CreateDelegate(typeof(T), method, false);
+        }
+
+        /// <summary>TestJobDataHolder.instance.GetAllRunners() の各 GetData() から guid と isRunning を読む関数を作る。</summary>
+        private static Func<string, bool> CreateOtherRunReader()
+        {
+            var holderType = typeof(TestRunnerApi).Assembly.GetType("UnityEditor.TestTools.TestRunner.TestRun.TestJobDataHolder");
+            // instance は基底の ScriptableSingleton が持つ静的プロパティ
+            var instance = holderType?.GetProperty("instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.FlattenHierarchy);
+            var getAllRunners = holderType?.GetMethod("GetAllRunners", Type.EmptyTypes);
+            var getData = getAllRunners?.ReturnType.GetElementType()?.GetMethod("GetData", Type.EmptyTypes);
+            var guid = getData?.ReturnType.GetField("guid");
+            var isRunning = getData?.ReturnType.GetField("isRunning");
+            if (instance == null || guid?.FieldType != typeof(string) || isRunning?.FieldType != typeof(bool))
+            {
+                return null;
+            }
+
+            return runId =>
+            {
+                foreach (var runner in (IEnumerable)getAllRunners.Invoke(instance.GetValue(null), null))
+                {
+                    var data = getData.Invoke(runner, null);
+                    if ((bool)isRunning.GetValue(data) && (string)guid.GetValue(data) != runId)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
         }
     }
 }
