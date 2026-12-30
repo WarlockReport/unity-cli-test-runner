@@ -22,7 +22,8 @@
 #
 # 終了コード:
 #   0  コンパイル確定・エラー無し。テスト対象の解決へ進んでよい
-#   1  コンパイルエラーを検出した（詳細は標準出力）。テスト対象の解決へ進まず報告する
+#   1  コンパイルエラーを検出した、またはパッケージの登録に失敗した（詳細は標準出力。console get の応答に内容が
+#      無いときは、続けて script recompile_status の応答を出す）。テスト対象の解決へ進まず報告する
 #   2  コンパイル・ドメインリロードが予算内に完了しない（今回のコンパイルの結果が出ない、またはエディタが
 #      落ち着かない）、またはunity cmd呼び出し自体が（一時的失敗＝Pipeline切断やサーバーbusyのリトライ予算を
 #      使い切ってもなお）失敗/タイムアウトした（下記の自動リカバリを試みても解消しなかった
@@ -72,8 +73,8 @@
 #   reloading は、ドメインリロードが済むか、リロードの起きないまま 30 秒過ぎると completed と読める（ソースで確認）。
 #   コンパイルエラーのときはリロードが起きず、すぐに status:"completed"・failed:true になる
 # - 結果として読むのは、editor status が落ち着いていて（compiling/domainReloadInProgress が両方false）、かつ status が
-#   completed / failed / up_to_date のときに限る。リロードの直後の約1秒は、codeLoadCount が増えて落ち着いているのに
-#   status がまだ compiling のことがあり、ステータスファイルの書き込みの途中を読むと idle にもなる（ソースで確認）。
+#   completed / failed / up_to_date のときに限る。コンパイルの完了からリロードまでの間は reloading が見え、
+#   ステータスファイルの書き込みの途中を読むと idle にもなる（ソースで確認）。
 #   これらも failed:false なので、読むと「エラー無し」と取り違える
 # - そのうえで、今回の結果かどうかを id で確かめる。failed:true か、id が script recompile の応答の id と同じか、
 #   起動前の id と違えば今回の結果とする。リロードが起きない場合もこれで分かる。--id は付けない。付けると、
@@ -432,29 +433,40 @@ read_result_field() {
   ' 2>/dev/null || true
 }
 
-# コンパイルエラーが確定した時点で、console get から詳細を取得して exit 1 する（戻らない）。
-#   $1 … 判定の根拠にした生JSON（console get が取れなかった場合はこちらを報告に回す）
-#   $2 … 判定の根拠を1行で表したラベル
-# 判定の一次情報は script recompile_status なので、console get の取得に失敗しても、entries が空でも、
-# 判定は覆さない。sticky なコンパイルエラーは console clear で消えず、
-# backfill のタイミング次第で詳細が欠けることがあるため、ここで成功に倒すと誤報告になる。
-report_compile_failure_and_exit() {
-  local evidence_raw="$1" evidence_label="$2"
-  echo "コンパイルエラーを検出しました（${evidence_label}）。console get から詳細を取得します。" >&2
+# 失敗が確定した時点で、内容を標準出力に出して exit 1 する（戻らない）。
+#   $1 … 判定の根拠にした生JSON
+#   $2 … 標準出力の先頭に出す、何が起きたかの 1 文（文末の「。」は付けない）
+# 標準出力は「1 文 → console get の応答 → （console get に内容が無いときだけ）script recompile_status の応答」の順になる。
+# 先に console clear しているので、エラーを直さずにもう一度流すと console get は 0 件になる（実地検証済み、2026-12-30）。
+# パッケージの登録の失敗も、コンソールに出ないことがある。どちらも内容は script recompile_status の errors にある。
+# 判定は済んでいるので、内容を取れなくても覆さない。ここで成功に倒すと誤報告になる。
+report_failure_and_exit() {
+  local evidence_raw="$1" headline="$2"
+  echo "${headline}。詳細を取得します。" >&2
 
-  local console_raw entry_count
+  local console_raw entry_count=""
   if console_raw="$(run_unity_cmd_resilient "$CLI_TIMEOUT" "$ONESHOT_RETRY_BUDGET_SECONDS" console get --level error --tail 20 --json)"; then
-    entry_count="$(echo "$console_raw" | jq -r 'if (.entries | type) == "array" then (.entries | length) else "unknown" end' 2>/dev/null || true)"
-    if [ "$entry_count" = "0" ]; then
-      echo "  console get のエラーエントリは0件でした（sticky/backfillの都合で詳細が欠けることがあります）。判定は script recompile_status に基づくため、成功にはしません。" >&2
-    fi
-    echo "コンパイルエラーを検出しました（${evidence_label}）。テスト対象の解決へ進まず、以下を報告してください:"
+    entry_count="$(echo "$console_raw" | jq -r 'if (.entries | type) == "array" then (.entries | length) else empty end' 2>/dev/null || true)"
+    echo "${headline}。テスト対象の解決へ進まず、以下を報告してください:"
     echo "$console_raw"
+    if [[ "$entry_count" =~ ^[1-9] ]]; then
+      exit 1
+    fi
   else
-    echo "  console get からの詳細取得に失敗しました。判定は script recompile_status に基づくため覆りません。" >&2
-    echo "コンパイルエラーを検出しました（${evidence_label}）。console get からの詳細取得には失敗したため、判定の根拠となった応答をそのまま報告してください:"
-    echo "$evidence_raw"
+    echo "${headline}。テスト対象の解決へ進まず、以下を報告してください（console get からの詳細取得には失敗しました）:"
   fi
+
+  # script recompile の応答には errors が無いので、script recompile_status を 1 回だけ読む
+  if [ -z "$(read_result_field "$evidence_raw" errors)" ] \
+    && run_unity_cmd_capture script recompile_status --json --timeout "$CLI_TIMEOUT"; then
+    evidence_raw="$UNITY_CMD_OUT"
+  fi
+  if extract_result_payload "$evidence_raw" | jq -e '(.errors | type) == "array" and (.errors | length) > 0' >/dev/null 2>&1; then
+    echo "console get ではエラーの内容を取れなかったので、script recompile_status の応答の errors を報告してください:"
+  else
+    echo "console get でも script recompile_status でもエラーの内容を取れませんでした。標準エラーに出ている理由（「error:」の行）もあわせて報告してください。最後に得た応答:"
+  fi
+  echo "$evidence_raw"
   exit 1
 }
 
@@ -507,10 +519,11 @@ fi
 
 RECOMPILE_RESPONSE_STATUS="$(read_result_field "$recompile_raw" status)"
 if [ "$RECOMPILE_RESPONSE_STATUS" = "failed" ]; then
-  # エラーが残ったまま変更が無く、コンパイルも走らなかった。待っても状態は変わらないので、そのまま詳細取得へ飛ばす。
-  # 結果を標準出力に出したうえで終了コード 6 で終わる（com.unity.pipeline 1.2.0 の公式文書の記載）ため、rc を見る前に判定する
-  echo "script recompile が status:\"failed\" を返しました（コンパイルエラーが残っています）。ポーリングを飛ばして詳細取得へ進みます。" >&2
-  report_compile_failure_and_exit "$recompile_raw" 'script recompile: status="failed"'
+  # エラーが残ったまま変更が無いか、新しいパッケージの登録を始められなかった（ソースで確認）。応答の形は同じで見分けられない。
+  # どちらもコンパイルは走っておらず、待っても状態は変わらないので、そのまま詳細取得へ飛ばす。
+  # 結果を標準出力に出したうえで終了コード 6 で終わる（実地検証済み、2026-12-30）ため、rc を見る前に判定する
+  echo "script recompile が status:\"failed\" を返しました。ポーリングを飛ばして詳細取得へ進みます。" >&2
+  report_failure_and_exit "$recompile_raw" 'コンパイルエラーが残っているか、パッケージの登録を始められませんでした（script recompile: status="failed"）'
 fi
 
 if [ "$rc" -ne 0 ]; then
@@ -580,7 +593,7 @@ if ! [[ "$failed" =~ ^(true|false)$ ]] && ! [[ "$compilation_failed" =~ ^(true|f
 fi
 
 if [ "$failed" = "true" ] || [ "$compilation_failed" = "true" ]; then
-  report_compile_failure_and_exit "$RECOMPILE_RESULT_RAW" "script recompile_status: failed=${failed:-n/a} compilationFailed=${compilation_failed:-n/a}"
+  report_failure_and_exit "$RECOMPILE_RESULT_RAW" "コンパイルエラーを検出しました（script recompile_status: failed=${failed:-n/a} compilationFailed=${compilation_failed:-n/a}）"
 fi
 
 echo "コンパイル確定・エラー無し。テスト対象の解決へ進んでよい。" >&2

@@ -115,6 +115,6 @@ if [ -z "$unsaved_items" ]; then
 fi
 
 echo "未保存の変更がある（dirty な）シーン、または開いている Prefab Mode があります。EditMode も PlayMode も、テストは流さず、保存も破棄もしないでください。" >&2
-echo "  保存するか破棄するかをユーザーに確かめ、Prefab Mode は閉じてもらってください（一覧は標準出力）。" >&2
+echo "  未保存の変更があれば保存するか破棄するかをユーザーに確かめ、Prefab Mode は閉じてもらってください（一覧は標準出力）。" >&2
 printf '%s\n' "$unsaved_items"
 exit 1
