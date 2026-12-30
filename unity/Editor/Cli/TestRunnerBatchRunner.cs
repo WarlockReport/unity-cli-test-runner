@@ -140,7 +140,7 @@ namespace TestRunnerCli
             TestFrameworkRunState.Refresh();
         }
 
-        /// <summary>完了・失敗の通知を受け取るコレクタを登録し、監視を始める。</summary>
+        /// <summary>完了・失敗の通知を受け取るコレクタを登録し、監視を始める。終わるまで、背面の Editor も動かし続ける。</summary>
         private static void Track(BatchTestRequest request, TestRunnerApi api, bool attachedMidRun)
         {
             StopTracking();
@@ -168,6 +168,7 @@ namespace TestRunnerCli
             _vanishedUpdates = 0;
             api.RegisterCallbacks(collector);
             EditorApplication.update += Monitor;
+            TestRunnerAutoTick.Begin();
         }
 
         private static void StopTracking()
@@ -187,10 +188,13 @@ namespace TestRunnerCli
             TestRunnerApi.UnregisterTestCallback(collector);
         }
 
-        /// <summary>今の実行を終わらせる。先にファイルへ書くのは、書き込みに失敗しても監視を残し、
-        /// 実行が消えたことを検知して改めて終わらせられるようにするためである。</summary>
+        /// <summary>今の実行を終わらせる。監視を外すより先にファイルへ書くのは、書き込みに失敗しても監視を残し、
+        /// 実行が消えたことを検知して改めて終わらせられるようにするためである。
+        /// どの終わり方もここを通る。</summary>
         private static void Finish(JObject status)
         {
+            // 書き込みに失敗し続けても CPU を使い続けないよう、ファイルより先に止める
+            TestRunnerAutoTick.End();
             TestRunnerBatchStateFiles.Finish(status);
             StopTracking();
         }
