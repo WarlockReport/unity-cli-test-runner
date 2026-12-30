@@ -144,9 +144,10 @@ exit_on_old_cli() {
 }
 
 # 標準出力が unity CLI 側のエラー（接続不能・切断・busy 等）のエンベロープかどうか。
-# CLI 1.0 は CLI 側のエラーだけを {success:false, data:null, errors:[...]} で出し、コマンドの結果には data キーが無い。
+# CLI は CLI 側のエラーだけを {success:false, data, errors:[...]} で出し、コマンドの結果（自前コマンドの success:false を含む）には
+# data キーが無い。data は null とは限らず、PIPELINE_UNREACHABLE では接続先の候補（candidates）、busy では busyReason などが入る。
 is_cli_error_envelope() {
-  printf '%s' "$1" | jq -e 'type == "object" and .success == false and has("data") and .data == null and (.errors | type) == "array"' >/dev/null 2>&1
+  printf '%s' "$1" | jq -e 'type == "object" and .success == false and has("data") and (.errors | type) == "array"' >/dev/null 2>&1
 }
 
 # 標準出力が unity CLI 1.0.0-beta.15 以前のエンベロープ（結果を data.result に包む形）かどうか。
@@ -748,26 +749,35 @@ json_field() {
   printf '%s' "$1" | jq -r --arg key "$2" 'if type == "object" then (.[$key] // empty) else empty end' 2>/dev/null || true
 }
 
+# 1 回の応答待ちに使う秒数を標準出力に出す。期限までの残り秒数で、<上限秒> を超えない。期限を過ぎていても 1 秒は待つ。
+# 使い方: call_timeout_until <期限（SECONDS の値）> <上限秒>
+call_timeout_until() {
+  local remaining=$(($1 - SECONDS))
+  [ "$remaining" -le "$2" ] || remaining="$2"
+  [ "$remaining" -ge 1 ] || remaining=1
+  echo "$remaining"
+}
+
 # テスト実行の状態を読み、次の 2 つに入れる。
 #   TEST_RUN_STATUS       … 指定した側（own = 自前コマンド、pipeline = 本体の test run）の status
 #   TEST_FRAMEWORK_ACTIVE … Test Framework の実行が、起動元を問わず残っていれば true（取り消し後の後片付けを含む）。
 #                           batch_test_status だけが返す値なので、本体の側を調べるときも読む
 # batch_test_status が無い・frameworkActive を返さない版では、TEST_FRAMEWORK_ACTIVE を false とする。
-# 戻り値: 0=読めた / 1=読めなかった項目がある（その項目は空・false）
-# 使い方: read_test_run_state <own|pipeline> <timeout秒>
+# 戻り値: 0=読めた / 1=読めなかった項目がある（その項目は空・false。最後の応答は UNITY_CMD_* に残る）
+# 使い方: read_test_run_state <own|pipeline> <期限（SECONDS の値）> <1 回の応答待ちの上限秒>
 TEST_RUN_STATUS=""
 TEST_FRAMEWORK_ACTIVE=false
 read_test_run_state() {
-  local side="$1" timeout="$2" payload own_status=""
+  local side="$1" deadline="$2" max_timeout="$3" payload own_status=""
   TEST_RUN_STATUS=""
   TEST_FRAMEWORK_ACTIVE=false
   if [ "$side" = "pipeline" ]; then
-    run_unity_cmd_capture test status --json --timeout "$timeout" >/dev/null 2>&1 || true
+    run_unity_cmd_capture test status --json --timeout "$(call_timeout_until "$deadline" "$max_timeout")" >/dev/null 2>&1 || true
     payload="$(extract_result_payload "$UNITY_CMD_OUT")" || return 1
     TEST_RUN_STATUS="$(json_field "$payload" status)"
   fi
 
-  run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$timeout" >/dev/null 2>&1 || true
+  run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$(call_timeout_until "$deadline" "$max_timeout")" >/dev/null 2>&1 || true
   if payload="$(extract_result_payload "$UNITY_CMD_OUT")"; then
     own_status="$(json_field "$payload" status)"
     [ "$(json_field "$payload" frameworkActive)" = "true" ] && TEST_FRAMEWORK_ACTIVE=true
@@ -780,47 +790,79 @@ read_test_run_state() {
   return 0
 }
 
-# 指定した側のテスト実行が残っていれば取り消し、Test Framework の後片付けが終わるまで最大 15 秒待つ。
+# 取り消しのコマンドを 1 つ送る。
+# 戻り値: 0=届いた（コマンドが無い版を含む。送り直しても変わらないため） / 1=届いたか分からない（切断・時間切れなど）
+# 使い方: send_cancel_command <期限（SECONDS の値）> <応答待ちの上限秒> <コマンド...>
+send_cancel_command() {
+  local deadline="$1" max_timeout="$2"
+  shift 2
+  run_unity_cmd_capture "$@" --json --timeout "$(call_timeout_until "$deadline" "$max_timeout")" >/dev/null 2>&1 || true
+  extract_result_payload "$UNITY_CMD_OUT" >/dev/null && return 0
+  [ "$UNITY_CMD_RC" -eq 13 ] || is_command_not_found "$UNITY_CMD_DIAG"
+}
+
+# 指定した側のテスト実行が残っていれば取り消し、Test Framework の後片付けが終わるまで待つ（確認を含めて最大 15 秒）。
 # 後片付けの途中で次の実行を始めると、一時シーンの保存確認ダイアログで Editor が止まることがあるため、
 # テストを起動する前に own と pipeline の両方について呼ぶ。止められなければ exit 2 する（戻らない）。
-# 残っていない・状態を読めない・コマンドが無いときは何もせずに戻る（問題があれば、後の起動が同じ理由で失敗する）。
+# 残っていない・最初の確認で状態を読めない・コマンドが無いときは何もせずに戻る（問題があれば、後の起動が同じ理由で失敗する）。
 # 使い方: cancel_running_tests <own|pipeline> <timeout秒> <スクリプト名>
 cancel_running_tests() {
   local side="$1" timeout="$2" script_name="$3"
-  local wait_budget=15 started
-  # 1 回の応答待ちだけで、待つ上限を大きく超えないようにする
-  if [ "$timeout" -gt "$wait_budget" ]; then
-    timeout="$wait_budget"
-  fi
+  local wait_budget=15 started=$SECONDS deadline cancel_delivered=0 read_failed failure=""
+  deadline=$((started + wait_budget))
 
-  read_test_run_state "$side" "$timeout" || true
-  if [ "$TEST_RUN_STATUS" != "running" ] && [ "$TEST_FRAMEWORK_ACTIVE" != "true" ]; then
+  read_test_run_state "$side" "$deadline" "$timeout" || true
+  if [ "$TEST_RUN_STATUS" = "running" ]; then
+    echo "前のテスト実行が残っているため、取り消してから始めます（最大 ${wait_budget}秒待ちます）。" >&2
+  elif [ "$TEST_FRAMEWORK_ACTIVE" = "true" ]; then
+    # 前の実行が完了した直後の後片付けでもここに来る
+    echo "前のテスト実行の後片付けを待っています（実行が残っていれば取り消します。最大 ${wait_budget}秒待ちます）。" >&2
+  else
     return 0
   fi
 
-  echo "前のテスト実行が残っているため、取り消してから始めます（最大 ${wait_budget}秒待ちます）。" >&2
-  started=$SECONDS
-  # 指定した側が running でないのに Test Framework の実行が残っているときは、どちらの側のものか分からない
-  # （本体は、ドメインリロードで応答を失った実行を error と答えたまま残すことがある）。片方の取り消しだけを送って
-  # 待つと、もう片方の実行が残ったまま時間切れになるので、両方へ送る。残っていない側への取り消しは何も起こさない
-  if [ "$side" = "own" ] || [ "$TEST_RUN_STATUS" != "running" ]; then
-    run_unity_cmd_capture wr.testrunner batch_cancel_tests --json --timeout "$timeout" >/dev/null || true
-  fi
-  if [ "$side" = "pipeline" ] || [ "$TEST_RUN_STATUS" != "running" ]; then
-    run_unity_cmd_capture test cancel --json --timeout "$timeout" >/dev/null || true
-  fi
+  while true; do
+    # 取り消しは切断で失われることがあるので、まだ running なら送り直す。frameworkActive だけが残っているときは、
+    # 届いた後の後片付けの最中なので、届いたか分からない場合だけ送り直す
+    if [ "$TEST_RUN_STATUS" = "running" ] || { [ "$TEST_FRAMEWORK_ACTIVE" = "true" ] && [ "$cancel_delivered" -eq 0 ]; }; then
+      cancel_delivered=1
+      if [ "$TEST_RUN_STATUS" = "running" ]; then
+        if [ "$side" = "own" ]; then
+          send_cancel_command "$deadline" "$timeout" wr.testrunner batch_cancel_tests || cancel_delivered=0
+        else
+          send_cancel_command "$deadline" "$timeout" test cancel || cancel_delivered=0
+        fi
+      else
+        # どちらの側の実行が残っているのか分からない（本体は、ドメインリロードで応答を失った実行を error と答えたまま
+        # 残すことがある）。片方の取り消しだけを送って待つと、もう片方の実行が残ったまま時間切れになるので、両方へ送る。
+        # 残っていない側への取り消しは、実行には影響しない
+        send_cancel_command "$deadline" "$timeout" wr.testrunner batch_cancel_tests || cancel_delivered=0
+        send_cancel_command "$deadline" "$timeout" test cancel || cancel_delivered=0
+      fi
+    fi
 
-  while [ $((SECONDS - started)) -lt "$wait_budget" ]; do
     # PlayMode を抜けるときのドメインリロードで読めないことがある。読めない間は、止まったとはみなさない
-    if read_test_run_state "$side" "$timeout" && [ "$TEST_RUN_STATUS" != "running" ] && [ "$TEST_FRAMEWORK_ACTIVE" != "true" ]; then
+    read_failed=0
+    read_test_run_state "$side" "$deadline" "$timeout" || read_failed=1
+    if [ "$read_failed" -eq 0 ] && [ "$TEST_RUN_STATUS" != "running" ] && [ "$TEST_FRAMEWORK_ACTIVE" != "true" ]; then
       return 0
     fi
+    [ "$SECONDS" -lt "$deadline" ] || break
     poll_sleep "$started"
   done
 
-  echo "${script_name}: 前のテスト実行が ${wait_budget}秒以内に止まりませんでした。新しい実行は始めていません。ハング・タイムアウト時の対応に従ってください。" >&2
-  echo "  Test Runner ウィンドウから始めた実行はここからは取り消せません。終わるのを待つか、ウィンドウで取り消してもらってください。" >&2
-  report_possible_dialog
+  if [ "$read_failed" -eq 1 ]; then
+    failure="${UNITY_CMD_OUT:-$UNITY_CMD_ERR}"
+    echo "${script_name}: 前のテスト実行が止まったかどうかを ${wait_budget}秒以内に確かめられませんでした。新しい実行は始めていません。ハング・タイムアウト時の対応に従ってください。" >&2
+    report_unity_cmd_failure "$failure" "$UNITY_CMD_RC"
+  else
+    echo "${script_name}: 前のテスト実行が ${wait_budget}秒以内に止まりませんでした。新しい実行は始めていません。ハング・タイムアウト時の対応に従ってください。" >&2
+    echo "  Test Runner ウィンドウから始めた実行はここからは取り消せません。終わるのを待つか、ウィンドウで取り消してもらってください。" >&2
+  fi
+  # この形の busy では report_unity_cmd_failure が同じ案内を出している
+  if ! is_busy_after_accept "$failure"; then
+    report_possible_dialog
+  fi
   exit 2
 }
 
@@ -899,18 +941,25 @@ start_own_test() {
 #   2 … 予算超過、結果を持たない終端状態（error / cancelled / failed）、一時的でない失敗、ダイアログ
 #   3 … 別の実行の状態を読んでいる（requestId が違う・無い）、結果が想定外の形、版のずれ
 # 予算は眠った回数ではなく経過時間で測る。応答に時間がかかると、回数では予算を大きく超えるため。
+# 予算を使い切った後にも 1 回だけ読む。最後に眠っている間に終わった実行（Unity 側の時間切れを含む）を取りこぼさないため。
 # 使い方: wait_own_test_result <スクリプト名> <ポーリング予算秒> <request-id>
 OWN_TEST_RESULT=""
 wait_own_test_result() {
   local script_name="$1" poll_budget="$2" request_id="$3"
   local status_label="wr.testrunner batch_test_status"
-  local started=$SECONDS call_timeout rc payload status="" status_id message last_failure=""
+  local started=$SECONDS call_timeout is_last_read=0 rc payload status="" status_id message last_failure=""
 
-  while [ $((SECONDS - started)) -lt "$poll_budget" ]; do
-    # 1 回の応答待ちは残りの予算までにする。短すぎて正常な応答を切らないよう 5 秒、照会としての上限は 30 秒
+  while true; do
     call_timeout=$((poll_budget - (SECONDS - started)))
-    [ "$call_timeout" -ge 5 ] || call_timeout=5
-    [ "$call_timeout" -le 30 ] || call_timeout=30
+    if [ "$call_timeout" -le 0 ]; then
+      # 予算はもう使い切っているので、最後の 1 回は短く切り上げる
+      is_last_read=1
+      call_timeout=2
+    else
+      # 1 回の応答待ちは残りの予算までにする。短すぎて正常な応答を切らないよう 5 秒、照会としての上限は 30 秒
+      [ "$call_timeout" -ge 5 ] || call_timeout=5
+      [ "$call_timeout" -le 30 ] || call_timeout=30
+    fi
 
     last_failure=""
     run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout "$call_timeout" >/dev/null 2>&1 && rc=0 || rc=$?
@@ -959,6 +1008,7 @@ wait_own_test_result() {
       fi
     fi
     # PlayMode 突入直後などのドメインリロードによる一時的な切断・busy、中身を読めない応答は、予算内で待ち続ける
+    [ "$is_last_read" -eq 0 ] || break
     poll_sleep "$started"
   done
 
@@ -969,12 +1019,25 @@ wait_own_test_result() {
   exit 2
 }
 
+# 秒数の引数が正の整数かを確かめ、10 進数として読み直した値を標準出力に出す（090 → 90。0 で始まる値を
+# そのまま算術式に渡すと 8 進数の誤りになる）。正の整数でなければ理由を標準エラーに出して 1 を返す。
+# 使い方: parse_positive_seconds <スクリプト名> <引数の説明> <値>
+parse_positive_seconds() {
+  # 桁数の上限は、算術式で桁あふれさせないため
+  if ! [[ $3 =~ ^0*[1-9][0-9]{0,8}$ ]]; then
+    echo "$1: $2 には秒数を正の整数で指定してください（指定された値: $3）。テストは実行していません。" >&2
+    return 1
+  fi
+  echo $((10#$3))
+}
+
 # 自前コマンドでテストを実行し、結果（batch_test_status のオブジェクト）を標準出力に出して exit する（戻らない）。
 # 残っている実行の取り消し → 起動 → requestId で照合しながらのポーリング → 見つからない名前の案内、の順に行う。
 # 終了コード:
 #   0  結果確定（PASS/FAIL は問わない。0 件・見つからない名前は標準エラーに出す）
 #   1  未保存の変更があるシーン・開いている Prefab Mode があるため、実行していない
-#   2  ハング・タイムアウト、Unity 側で受理されなかった、結果を持たない終端状態、前の実行を止められない、ダイアログ
+#   2  ハング・タイムアウト、Unity 側で受理されなかった、結果を持たない終端状態、前の実行を止められない、ダイアログ、
+#      秒数が正の整数でない（使い方の誤り。実行していない）
 #   3  版の組み合わせのずれ、別の実行の結果を読んでいる、応答が想定外の形
 # 使い方: run_own_test_async <スクリプト名> <コマンド名> <timeout秒> <ポーリング予算秒> <0件のときの説明> \
 #           <確かめる名前のCSV。無ければ空> <コマンドの引数...>
@@ -982,6 +1045,10 @@ run_own_test_async() {
   local script_name="$1" command_name="$2" timeout="$3" poll_budget="$4" zero_note="$5" expected_names="$6"
   local request_id missing
   shift 6
+
+  # 起動した後に秒数の誤りで止まると、テストだけが残る。何も始めないうちに確かめる
+  timeout="$(parse_positive_seconds "$script_name" timeout "$timeout")" || exit 2
+  poll_budget="$(parse_positive_seconds "$script_name" ポーリング予算 "$poll_budget")" || exit 2
 
   echo "[1/3] 残っているテスト実行を確認" >&2
   cancel_running_tests own "$timeout" "$script_name"
