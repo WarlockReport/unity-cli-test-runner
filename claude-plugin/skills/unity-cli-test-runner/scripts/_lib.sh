@@ -374,6 +374,9 @@ run_unity_cmd_start() {
 }
 
 # 上の 2 つの本体。直接は呼ばない。
+# リトライ予算は、眠った回数ではなく経過時間で測る。EDITOR_NOT_READY のように --timeout の秒数だけ待ってから返る失敗では、
+# 回数で数えると予算を大きく超えるため。ただし 1 回目の応答待ちだけで予算を使い切っても、1 回は送り直す
+# （ドメインリロードが終わっていれば、次で成功する）。予算が 0 なら送り直さない。
 # 使い方: run_unity_cmd_with_retry <実行されたかもしれない失敗で止まるか 0|1> <timeout秒> <リトライ予算秒> <unity cmdへの引数...>
 run_unity_cmd_with_retry() {
   local stop_on_maybe_executed="$1"
@@ -382,7 +385,7 @@ run_unity_cmd_with_retry() {
   shift 3
 
   local retry_interval=1
-  local elapsed=0
+  local started=$SECONDS retried=0
 
   while true; do
     if run_unity_cmd_capture "$@" --timeout "$timeout"; then
@@ -423,13 +426,14 @@ run_unity_cmd_with_retry() {
       return 5
     fi
 
-    if [ "$elapsed" -ge "$retry_budget" ]; then
+    # SECONDS は秒未満を切り捨てるので、差は実際の経過より 1 秒近く大きく出ることがある。予算より早く打ち切らないよう、超えるまで続ける
+    if [ "$retry_budget" -le 0 ] || { [ "$retried" -eq 1 ] && [ $((SECONDS - started)) -gt "$retry_budget" ]; }; then
       echo "$UNITY_CMD_DIAG"
       return 2
     fi
 
     sleep "$retry_interval"
-    elapsed=$((elapsed + retry_interval))
+    retried=1
   done
 }
 
@@ -942,7 +946,11 @@ run_own_test_async() {
 START_WATCH_SECONDS="${START_WATCH_SECONDS:-30}"
 
 # 本体の test status を 1 回読み、PIPELINE_TEST_STATUS と PIPELINE_TEST_ID（無ければ空）に入れる。
-# id の無い running は、書き込みの途中か、id を持たない実行なので、どの実行かを決められない。読めなかったものとして扱う。
+# どの実行の状態かを決められない次の応答は、読めなかったものとして扱う。控えると、後で見えた前の実行の id を新しい実行と取り違える。
+#   malformed など、下に挙げていない status … ステータスファイルの書き込みの途中。すぐ後に、同じ実行の id が見える
+#   id の無い running                        … 要求のファイルの書き込みの途中か、id を持たない実行
+# id の無い completed / error / cancelled は読めたものとしてよい。本体はこれを書くときに前の要求（id の置き場）を消すか上書きするので、
+# その後に見える id は新しい実行のもの。no_tests は、前の実行が無いことを示す。
 # 戻り値: 0=読めた / 1=読めなかった（応答は UNITY_CMD_* に残る）
 # 使い方: read_pipeline_test_state <期限（SECONDS の値）>
 PIPELINE_TEST_STATUS=""
@@ -955,8 +963,11 @@ read_pipeline_test_state() {
   payload="$(extract_result_payload "$UNITY_CMD_OUT")" || return 1
   PIPELINE_TEST_STATUS="$(json_field "$payload" status)"
   PIPELINE_TEST_ID="$(json_field "$payload" id)"
-  [ -n "$PIPELINE_TEST_STATUS" ] || return 1
-  [ "$PIPELINE_TEST_STATUS" != "running" ] || [ -n "$PIPELINE_TEST_ID" ]
+  case "$PIPELINE_TEST_STATUS" in
+    running) [ -n "$PIPELINE_TEST_ID" ] ;;
+    completed|error|cancelled|no_tests) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # 起動の前の状態を控える。応答を失った起動が始まったかどうかを、この状態から変わったかで見分けるため。
@@ -1059,6 +1070,15 @@ exit_on_uncertain_start() {
   exit 2
 }
 
+# 断られた理由を標準エラーに出す。素通りさせた標準エラーに同じ内容が出ていれば、重ねて出さない。
+# 使い方: report_reason_once <理由> <素通りさせた標準エラーの内容>
+report_reason_once() {
+  case "$2" in
+    *"$1"*) ;;
+    *) sed 's/^/  /' <<<"$1" >&2 ;;
+  esac
+}
+
 # 本体の test run を起動し、実行の id を PIPELINE_RUN_ID に入れて戻る。実行を追えなければ exit する（戻らない）:
 #   1 … 実行していない（未保存の変更・Prefab Mode、または一致するテストが無い）
 #   2 … 呼び出しの失敗・時間切れ、実行が始まったかを確かめられない、ダイアログ
@@ -1066,10 +1086,15 @@ exit_on_uncertain_start() {
 # 使い方: start_pipeline_test <スクリプト名> <timeout秒> <EditMode|PlayMode> <filter> <filter-type>
 start_pipeline_test() {
   local script_name="$1" timeout="$2" mode="$3" filter="$4" filter_type="$5"
-  local retry_budget=15 attempt raw rc
+  local retry_budget=15 attempt raw rc err_file start_err
 
   for attempt in 1 2; do
-    raw="$(run_unity_cmd_start "$timeout" "$retry_budget" test run --mode "$mode" --filter "$filter" --filter-type "$filter_type" --async-tests --json)" && rc=0 || rc=$?
+    err_file="$(mktemp)"
+    # 断られた理由は標準エラーに出ることが多い。素通りさせた後で同じ理由を重ねて出さないよう、内容を控える
+    raw="$(run_unity_cmd_start "$timeout" "$retry_budget" test run --mode "$mode" --filter "$filter" --filter-type "$filter_type" --async-tests --json 2>"$err_file")" && rc=0 || rc=$?
+    start_err="$(cat "$err_file")"
+    rm -f "$err_file"
+    [ -z "$start_err" ] || printf '%s\n' "$start_err" >&2
     exit_on_version_mismatch "$rc" "$raw"
     case "$rc" in
       0)
@@ -1096,14 +1121,14 @@ start_pipeline_test() {
       *)
         if grep -q "Cannot run tests:" <<<"$raw"; then
           echo "${script_name}: 未保存の変更があるシーン、または開いている Prefab Mode があるため、テストを実行していません。" >&2
-          sed 's/^/  /' <<<"$raw" >&2
+          report_reason_once "$raw" "$start_err"
           # Unity の応答は test run --save を勧めるが、保存するかどうかはユーザーが決めることなので、そのまま従わせない
           echo "  応答にある --save は使わず、保存するか破棄するかをユーザーに決めてもらってください。" >&2
           exit 1
         fi
         if grep -qiE "No [a-z]+ tests matched" <<<"$raw"; then
           echo "${script_name}: 指定した filter に一致するテストがありません（filter=${filter}、filter-type=${filter_type}）。実行はしていません。" >&2
-          sed 's/^/  /' <<<"$raw" >&2
+          report_reason_once "$raw" "$start_err"
           exit 1
         fi
         if is_queued_behind_other_command "$raw"; then
@@ -1111,8 +1136,20 @@ start_pipeline_test() {
           report_queued_behind_other_command "test run"
           exit 2
         fi
+        # 引数の検証は実行を始める前に行われるので、実行していないと言い切れる
+        if grep -q "Invalid Command Arguments:" <<<"$raw"; then
+          echo "${script_name}: test run が引数の誤りで断られました（filter=${filter}、filter-type=${filter_type}）。テストは実行していません。引数を直してください。" >&2
+          report_reason_once "$raw" "$start_err"
+          exit 2
+        fi
+        # 戻り値 2 は、送れていないと分かる失敗だけが続いた場合。実行されたかもしれない失敗なら 5 で戻っている
+        if [ "$rc" -eq 2 ]; then
+          echo "${script_name}: test run が Editor に届きませんでした（受け付けられないまま、リトライ予算 ${retry_budget}秒を使い切りました）。テストは実行していません。ハング・タイムアウト時の対応に従ってください。" >&2
+          report_unity_cmd_failure "$raw"
+          exit 2
+        fi
         # Unity が受け取った後に失敗した可能性があるので、実行されていないとは言い切らない
-        echo "${script_name}: test run の unity cmd 呼び出しが失敗/タイムアウトしました（一時的な切断のリトライ予算超過を含む）。起動が Unity に届き、テストが実行されている可能性があります。ハング・タイムアウト時の対応に従ってください。" >&2
+        echo "${script_name}: test run の unity cmd 呼び出しが失敗/タイムアウトしました。起動が Unity に届き、テストが実行されている可能性があります。ハング・タイムアウト時の対応に従ってください。" >&2
         if is_main_thread_timeout "$raw"; then
           report_possible_dialog
         fi
@@ -1130,7 +1167,7 @@ start_pipeline_test() {
 #   0  結果確定（PASS/FAIL は問わない）
 #   1  実行していない（一致するテストが無い、未保存の変更があるシーン・開いている Prefab Mode がある）。標準出力は空
 #   2  ハング・タイムアウト、起動の応答を失い実行されたかを確かめられない、結果を持たない終端状態、前の実行を止められない、
-#      ダイアログ、秒数が正の整数でない（使い方の誤り。実行していない）
+#      ダイアログ、起動が Editor に届かなかった（実行していない）、秒数・filter-type などの値の誤り（使い方の誤り。実行していない）
 #   3  版の組み合わせのずれ、別の実行の結果を読んでいる、応答が想定外の形
 # 使い方: run_pipeline_test_async <EditMode|PlayMode> <filter> <filter-type> <timeout秒> <ポーリング予算秒> <スクリプト名>
 run_pipeline_test_async() {
