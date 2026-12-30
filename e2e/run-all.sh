@@ -45,7 +45,10 @@ PIPELINE_POLL_BUDGET_SECONDS=120
 # package add は適用と再コンパイルが終わるまで時間がかかることがあるので、完了待ちは長めにする
 PIPELINE_ADD_BUDGET_SECONDS=300
 
-# 自前コマンドに渡す request-id の接頭辞。Editor は受け付けた id を覚えていて同じ id では実行を始めないので、
+# 差し替えを戻す前に、進行中のパッケージの操作が終わるのを待つ秒数の上限
+PIPELINE_SETTLE_BUDGET_SECONDS=60
+
+# 自前コマンドに渡す request-id の接頭辞。Editor は、実行中のものか直近に終わったものと同じ id では実行を始めないので、
 # 1 回の照合の中では固定にし、照合を流すたびに変える
 REQUEST_ID_PREFIX="e2e-$(date +%Y%m%d%H%M%S)-$$-${RANDOM}"
 
@@ -180,17 +183,28 @@ stage_editmode() {
     "Fixtures.EditMode.ParameterizedFixture.Multiplier_DependsOnPhase(First,2),Fixtures.EditMode.AllPassFixture.Pass_First"
 }
 
-# batch_test_status を、指定した jq の条件を満たすまで読む。条件を満たした応答は ${OUT_DIR}/<ラベル>.out に残る。
+# 保存した応答が、jq の条件を満たすか。空の応答は満たさないものとする（jq 1.6 は空の入力で -e が 0 を返すので、先に確かめる）。
+# 使い方: json_matches <ラベル> <jq の条件> [jq の引数...]
+json_matches() {
+  local file="${OUT_DIR}/$1.out" condition="$2"
+  shift 2
+  grep -q '[^[:space:]]' "$file" 2>/dev/null || return 1
+  jq -e "$@" "$condition" "$file" >/dev/null 2>&1
+}
+
+# batch_test_status を、指定した jq の条件を満たすまで読む。最後に読んだ応答は ${OUT_DIR}/<ラベル>.out に残る。
 # 読めない応答（PlayMode を抜けるときのドメインリロード中など）は、条件を満たさないものとして予算内で読み直す。
-# 戻り値: 0=条件を満たした / 1=予算内に満たさなかった
-# 使い方: wait_batch_status <ラベル> <予算秒> <jq の条件> [jq の引数...]
+# 打ち切りの条件は、待っても条件を満たす見込みが無い状態を表す。無ければ false を渡す。
+# 戻り値: 0=条件を満たした / 1=予算内に満たさなかった / 2=打ち切りの条件に当たった
+# 使い方: wait_batch_status <ラベル> <予算秒> <jq の条件> <打ち切りの jq の条件> [jq の引数...]
 wait_batch_status() {
-  local label="$1" budget="$2" condition="$3" started=$SECONDS
-  shift 3
+  local label="$1" budget="$2" condition="$3" abort_condition="$4" started=$SECONDS
+  shift 4
   while true; do
     # 失敗テストを含む完了などでは終了コードが 0 でないので、終了コードではなく応答の中身で判断する
     run_saved "$label" unity cmd wr.testrunner batch_test_status --json --timeout 30 || true
-    jq -e "$@" "$condition" "${OUT_DIR}/${label}.out" >/dev/null 2>&1 && return 0
+    json_matches "$label" "$condition" "$@" && return 0
+    json_matches "$label" "$abort_condition" "$@" && return 2
     [ $((SECONDS - started)) -lt "$budget" ] || return 1
     sleep 1
   done
@@ -198,18 +212,19 @@ wait_batch_status() {
 
 # 自前の起動コマンドを呼び、指定した request-id の実行が受け付けられた（running が返った）ことを確かめる。
 # 同じ id では二重に実行されないので、応答を受け取れなかったときは同じ引数で送り直す。
-# Unity 側が断った応答（success が false）は送り直さない
-# 使い方: start_batch_run <ラベル> <request-id> <コマンド名> <コマンドの引数...>
+# Unity 側が断った応答（success が false）は送り直さない。応答が無いまま timeout の秒数が過ぎたときも、
+# timeout の何倍も待たないよう送り直さない
+# 使い方: start_batch_run <ラベル> <request-id> <timeout秒> <コマンド名> <コマンドの引数...>
 start_batch_run() {
-  local label="$1" request_id="$2" attempt
-  shift 2
+  local label="$1" request_id="$2" timeout="$3" attempt started=$SECONDS
+  shift 3
   for attempt in 1 2 3 4 5; do
-    run_saved "$label" unity cmd wr.testrunner "$@" --request-id "$request_id" --timeout 60 --json || true
-    if jq -e --arg id "$request_id" '.success == true and .result == "running" and .requestId == $id' \
-      "${OUT_DIR}/${label}.out" >/dev/null 2>&1; then
+    run_saved "$label" unity cmd wr.testrunner "$@" --request-id "$request_id" --timeout "$timeout" --json || true
+    if json_matches "$label" '.success == true and .result == "running" and .requestId == $id' --arg id "$request_id"; then
       return 0
     fi
-    jq -e '.success == false and (has("data") | not)' "${OUT_DIR}/${label}.out" >/dev/null 2>&1 && return 1
+    json_matches "$label" '.success == false and (has("data") | not)' && return 1
+    [ $((SECONDS - started)) -lt "$timeout" ] || return 1
     sleep 2
   done
   return 1
@@ -217,33 +232,43 @@ start_batch_run() {
 
 # 完了した実行と同じ request-id で起動し直しても、2 回目が走らないことを照合する。
 # 2 回目が走ったなら、起動の時点で前のステータスが消えるので、直後の batch_test_status は前回の完了と食い違う
-# 使い方: run_idempotent_case <ラベル> <完了待ちの予算秒> <request-id> <コマンド名> <コマンドの引数...>
+# <秒数> は、起動に渡す --timeout と、完了待ちの予算の両方に使う
+# 使い方: run_idempotent_case <ラベル> <秒数> <request-id> <コマンド名> <コマンドの引数...>
 run_idempotent_case() {
-  local label="$1" budget="$2" request_id="$3" first second
+  local label="$1" timeout="$2" request_id="$3" wait_rc=0 first second
   shift 3
 
   # 前の実行の後片付けが残っていると、起動が断られる
-  if ! wait_batch_status "${label}-idle" 30 '.frameworkActive == false'; then
+  if ! wait_batch_status "${label}-idle" 30 '.frameworkActive == false' false; then
     record_fail "$label" "前の実行の後片付けが終わらない（${OUT_DIR}/${label}-idle.out を参照）"
     return 1
   fi
-  if ! start_batch_run "${label}-start1" "$request_id" "$@"; then
+  if ! start_batch_run "${label}-start1" "$request_id" "$timeout" "$@"; then
     record_fail "$label" "1 回目の起動が受け付けられない（${OUT_DIR}/${label}-start1.out を参照）"
     return 1
   fi
   # 後片付けまで待つ。新しい実行を始められる状態で送り直さないと、二重起動しないことの確認にならない。
-  # 結果が 1 件も無い完了は、実行できたことにならない
-  if ! wait_batch_status "${label}-completed" "$budget" \
+  # 結果が 1 件も無い完了は、実行できたことにならない。error・cancelled は、待っても完了に変わらない
+  wait_batch_status "${label}-completed" "$timeout" \
     '.requestId == $id and .status == "completed" and .frameworkActive == false and (.results | length) > 0' \
-    --arg id "$request_id"; then
-    record_fail "$label" "1 回目の実行が完了しない（${OUT_DIR}/${label}-completed.out を参照）"
-    return 1
-  fi
-  if ! start_batch_run "${label}-start2" "$request_id" "$@"; then
+    '.requestId == $id and (.status == "error" or .status == "cancelled")' \
+    --arg id "$request_id" || wait_rc=$?
+  case "$wait_rc" in
+    0) ;;
+    2)
+      record_fail "$label" "1 回目の実行が結果を残さずに終わった（${OUT_DIR}/${label}-completed.out を参照）"
+      return 1
+      ;;
+    *)
+      record_fail "$label" "1 回目の実行が完了しない（${OUT_DIR}/${label}-completed.out を参照）"
+      return 1
+      ;;
+  esac
+  if ! start_batch_run "${label}-start2" "$request_id" "$timeout" "$@"; then
     record_fail "$label" "同じ request-id の 2 回目の起動が受け付けられない（${OUT_DIR}/${label}-start2.out を参照）"
     return 1
   fi
-  if ! wait_batch_status "${label}-after" 30 'has("status") and has("frameworkActive")'; then
+  if ! wait_batch_status "${label}-after" 30 'has("status") and has("frameworkActive")' false; then
     record_fail "$label" "2 回目の起動の後の状態を読めない（${OUT_DIR}/${label}-after.out を参照）"
     return 1
   fi
@@ -270,7 +295,7 @@ stage_idempotent_start() {
 # Test Framework の実行中は無題のシーンを数えないので、実行が残っていない状態で読む
 check_unsaved_state() {
   local label="2-unsaved-state" actual
-  if ! wait_batch_status "${label}-idle" 30 '.frameworkActive == false'; then
+  if ! wait_batch_status "${label}-idle" 30 '.frameworkActive == false' false; then
     record_fail "$label" "テスト実行が残っている、または状態を読めない（${OUT_DIR}/${label}-idle.out を参照）"
     return 1
   fi
@@ -433,8 +458,10 @@ CS
   expect_exit "8-compile-error-recovered" 0 bash "${SCRIPTS}/ensure-compile-clean.sh"
 }
 
-# 1.2.0 以降の 1.x かどうか（major が 1 で minor が 2 以上）。当てはまれば 0 を返す
+# 1.2.0 以降の 1.x かどうか（major が 1 で minor が 2 以上）。当てはまれば 0 を返す。
+# 1.2.0-exp.1 のような 1.2.0 のプレリリースは、1.2.0 より古いので当てはまらない
 is_pipeline_1_2_or_later() {
+  case "$1" in 1.2.0-*) return 1 ;; esac
   [[ $1 =~ ^1\.([0-9]+)\. ]] || return 1
   # 10# は、先頭が 0 の数字を 8 進数と解釈させないため
   [ $((10#${BASH_REMATCH[1]})) -ge 2 ]
@@ -468,7 +495,7 @@ switch_pipeline() {
   PIPELINE_SWITCHED=1
   # --wait は付けない。CLI が自分の引数として受け取り、適用されない（status が dry_run になる）ため
   if ! run_saved "pipeline-switch" unity cmd package add --name "$identifier" --confirm true --json --timeout 300 \
-    || ! jq -e '.status == "in_progress" or .status == "completed"' "${OUT_DIR}/pipeline-switch.out" >/dev/null 2>&1; then
+    || ! json_matches "pipeline-switch" '.status == "in_progress" or .status == "completed"'; then
     echo "${identifier} への差し替えを始められませんでした（${OUT_DIR}/pipeline-switch.out を参照）。" >&2
     return 1
   fi
@@ -482,10 +509,36 @@ switch_pipeline() {
   fi
 }
 
+# 進行中のパッケージの操作（中断・時間切れで残った package add）が終わるのを待つ。適用の途中で manifest を戻すと、
+# 後から終わった操作に書き換えられて、差し替えた版のまま残ることがあるため。
+# 適用に伴う再コンパイルの間は読めないので、読めない間も待つ。終わらなくても、読めないままでも、予算が切れたら戻る。
+# 待っている間に中断されたら、待つのをやめて戻る（manifest を戻す前にスクリプトが終わらないようにするため）。
+# 後片付け自体が Ctrl+C で始まったときは、bash が次の Ctrl+C を後片付けの終わりまで保留するので、予算まで待つ
+wait_package_operation() {
+  local started=$SECONDS state="" interrupted=0
+  trap 'interrupted=1' INT TERM
+  while [ "$interrupted" -eq 0 ]; do
+    run_saved "pipeline-restore-status" unity cmd package status --json --timeout 10 || true
+    state="$(jq -r '.status // empty' "${OUT_DIR}/pipeline-restore-status.out" 2>/dev/null)"
+    case "$state" in
+      ""|in_progress) ;;
+      *) break ;;
+    esac
+    if [ $((SECONDS - started)) -ge "$PIPELINE_SETTLE_BUDGET_SECONDS" ]; then
+      echo "警告: パッケージの操作が終わったことを確かめられませんでした（package status=${state:-取得できず}）。このまま戻します。" >&2
+      break
+    fi
+    sleep 2
+  done
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
 # 差し替えた Pipeline を git の状態へ戻し、再解決とコンパイル完了まで待つ
 restore_pipeline() {
   [ "$PIPELINE_SWITCHED" = "1" ] || return 0
   PIPELINE_SWITCHED=0
+  wait_package_operation
   echo "後片付け: TestProject/Packages を git の状態へ戻し、パッケージを再解決します" >&2
   git -C "$REPO_ROOT" checkout -- TestProject/Packages/manifest.json TestProject/Packages/packages-lock.json
   # 照合の直後は Pipeline サーバーが再起動中で接続自体が失敗することがあるため、予算内で再試行する
