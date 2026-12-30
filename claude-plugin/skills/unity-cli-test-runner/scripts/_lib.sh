@@ -89,6 +89,32 @@ is_command_not_found() {
   grep -qE 'Command Not Found|No command named|has no parameter --' <<<"$raw"
 }
 
+# テスト系のコマンドが「com.unity.test-framework が要る」と答えた応答かどうか（未導入、または 1.1.33 より古い）。
+# リトライしても解消しないので、版の組み合わせのずれとして扱う。
+is_test_framework_missing() {
+  local raw="$1"
+  grep -q 'need the com.unity.test-framework package' <<<"$raw"
+}
+
+# unity CLI が 1.4.0 より古ければ、案内を標準エラーに出して exit 3 する（戻らない）。それ以外は 0 で戻る。
+# `unity --version` が失敗する・版を読み取れないときは、ここでは止めずに後続のコマンドの結果で判断する。
+# 使い方: exit_on_old_cli
+exit_on_old_cli() {
+  local version major minor
+  version="$(unity --version 2>/dev/null)" || return 0
+  [[ $version =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
+  # 10# は、先頭が 0 の数字を 8 進数と解釈させないため
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[2]}))
+  # 下限が 1.4.0 なので、パッチ番号は結果に影響しない
+  if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 4 ]; }; then
+    return 0
+  fi
+  echo "unity CLI の版が古いです（現在: ${BASH_REMATCH[0]}）。このプラグインは unity CLI 1.4.0 以降を前提にしています。" >&2
+  echo "  リトライでは解消しません。unity CLI を 1.4.0 以降に上げてもらってください（unity self-update）。" >&2
+  exit 3
+}
+
 # 標準出力が unity CLI 側のエラー（接続不能・切断・busy 等）のエンベロープかどうか。
 # CLI 1.0 は CLI 側のエラーだけを {success:false, data:null, errors:[...]} で出し、コマンドの結果には data キーが無い。
 is_cli_error_envelope() {
@@ -112,20 +138,25 @@ is_legacy_upm_payload() {
 # それ以外の戻り値では何もしない。案内文は応答の中身で変える:
 #   旧 CLI のエンベロープ             → unity CLI を上げる
 #   旧版 UPM パッケージの応答         → UPM パッケージを上げる
+#   Test Framework が無い・古い       → com.unity.test-framework を入れる
 #   それ以外（コマンド・引数が無い等） → 3 つの版を揃える
 # 使い方: exit_on_version_mismatch <戻り値> <応答>
 exit_on_version_mismatch() {
   local rc="$1" raw="$2"
   [ "$rc" = "3" ] || return 0
   if is_legacy_cli_envelope "$raw"; then
-    echo "unity CLI の応答が古い形式（結果を data.result に包む形）でした。このプラグインは unity CLI 1.0.0 以降の出力形式を前提にしています。" >&2
-    echo "  リトライでは解消しません。unity CLI を 1.0.0 以降に上げてもらってください（unity self-update）。" >&2
+    echo "unity CLI の応答が古い形式（結果を data.result に包む形）でした。このプラグインは unity CLI 1.4.0 以降を前提にしています。" >&2
+    echo "  リトライでは解消しません。unity CLI を 1.4.0 以降に上げてもらってください（unity self-update）。" >&2
   elif is_legacy_upm_payload "$raw"; then
     echo "自前コマンドの応答が旧版の形式（キーが PascalCase）でした。プラグインと UPM パッケージの版が揃っていません。" >&2
-    echo "  リトライでは解消しません。UPM パッケージ（com.warlockreport.unity-cli-test-runner）を v1.0.0 以降に上げてもらってください。" >&2
+    echo "  リトライでは解消しません。UPM パッケージ（com.warlockreport.unity-cli-test-runner）を v1.2.0 以降に上げてもらってください。" >&2
+  elif is_test_framework_missing "$raw"; then
+    echo "テスト系のコマンドに必要な com.unity.test-framework がプロジェクトに無いか、古い版です。" >&2
+    echo "  リトライでは解消しません。com.unity.test-framework 1.1.33 以降をプロジェクトに入れてもらってください。" >&2
   else
     echo "unity cmd がコマンドまたは引数を見つけられませんでした。プラグイン・UPMパッケージ（com.warlockreport.unity-cli-test-runner）・com.unity.pipeline の版の組み合わせが揃っていない可能性が高いです。" >&2
     echo "  リトライでは解消しません。README の「版番号と対応する com.unity.pipeline」の表で、3つの版を揃えてもらってください。" >&2
+    echo "  あわせて、com.unity.test-framework 1.1.33 以降がプロジェクトに入っているかも確認してもらってください。" >&2
   fi
   report_unity_cmd_failure "$raw"
   echo "$raw"
@@ -285,7 +316,7 @@ report_unity_cmd_failure() {
 #      終了コード 6 で返す。そのときも結果は標準出力に出ているので、呼び出し元は 1 でも中身を読んで判断する
 #      （呼び出しは $(...) のサブシェルで行われるため、unity cmd 自体の終了コードは呼び出し元に届かない）
 #   2  一時的失敗のままリトライ予算を使い切った（真のハング、またはユーザー操作待ちのダイアログ）
-#   3  版の組み合わせのずれ（コマンドまたは引数が見つからない、または unity CLI が古い）。
+#   3  版の組み合わせのずれ（コマンドまたは引数が見つからない、unity CLI が古い、または Test Framework が無い・古い）。
 #      標準出力が空なら標準エラーの理由を出す。exit_on_version_mismatch に渡す
 #   4  モーダルダイアログがエディタを塞いでいる（unity CLI の終了コード 18）。リトライしても解消しないので即座に返す
 #
@@ -312,7 +343,7 @@ run_unity_cmd_resilient() {
       return 4
     fi
 
-    if [ "$UNITY_CMD_RC" = "13" ] || is_command_not_found "$UNITY_CMD_DIAG"; then
+    if [ "$UNITY_CMD_RC" = "13" ] || is_command_not_found "$UNITY_CMD_DIAG" || is_test_framework_missing "$UNITY_CMD_DIAG"; then
       if [ -n "$(printf '%s' "$UNITY_CMD_OUT" | tr -d '[:space:]')" ]; then
         echo "$UNITY_CMD_OUT"
       else
