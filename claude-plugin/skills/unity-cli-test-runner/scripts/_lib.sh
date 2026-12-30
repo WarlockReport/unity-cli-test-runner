@@ -116,6 +116,14 @@ is_command_not_found() {
   grep -qE 'Command Not Found|No command named|has no parameter --' <<<"$raw"
 }
 
+# 引数の値の誤りで断られた応答かどうか。引数は実行の前に検証されるので、コマンドは実行されていない。
+# 応答は "--filter-type expects TestFilterType, but got 'class'. Valid values: ..." で始まり、空行の後に Usage と引数の一覧が続く
+# （終了コード 2、標準エラーに平文。実地検証済み、CLI 1.4.0 + Pipeline 1.2.0、2026-12-30）。
+# 似た文言が引数の値として応答の途中に入っていても一致しないよう、応答の先頭だけを見る。
+is_argument_value_error() {
+  [[ "$1" =~ ^--[A-Za-z0-9-]+\ expects\  ]]
+}
+
 # テスト系のコマンドが「com.unity.test-framework が要る」と答えた応答かどうか（未導入、または古い）。
 # Pipeline 本体の下限は 1.1.33 だが、自前コマンドは 1.4.0 以降を前提にするため、案内では 1.4.0 以降を求める。
 # リトライしても解消しないので、版の組み合わせのずれとして扱う。
@@ -1079,6 +1087,12 @@ report_reason_once() {
   esac
 }
 
+# test run が引数の誤りで断られたときの案内を標準エラーに出す。理由は呼び出し元が続けて出す。
+# 使い方: report_rejected_arguments <スクリプト名> <filter> <filter-type>
+report_rejected_arguments() {
+  echo "$1: test run が引数の誤りで断られました（filter=$2、filter-type=$3）。テストは実行していません。引数を直してください。" >&2
+}
+
 # 本体の test run を起動し、実行の id を PIPELINE_RUN_ID に入れて戻る。実行を追えなければ exit する（戻らない）:
 #   1 … 実行していない（未保存の変更・Prefab Mode、または一致するテストが無い）
 #   2 … 呼び出しの失敗・時間切れ、実行が始まったかを確かめられない、ダイアログ
@@ -1094,6 +1108,12 @@ start_pipeline_test() {
     raw="$(run_unity_cmd_start "$timeout" "$retry_budget" test run --mode "$mode" --filter "$filter" --filter-type "$filter_type" --async-tests --json 2>"$err_file")" && rc=0 || rc=$?
     start_err="$(cat "$err_file")"
     rm -f "$err_file"
+    if [ "$rc" -eq 1 ] && is_argument_value_error "$raw"; then
+      report_rejected_arguments "$script_name" "$filter" "$filter_type"
+      # 理由の後ろに続く使い方の一覧（Usage 以降）は、長いだけで直し方の助けにならないので出さない
+      sed 's/^/  /' <<<"${raw%%$'\n\n'Usage:*}" >&2
+      exit 2
+    fi
     [ -z "$start_err" ] || printf '%s\n' "$start_err" >&2
     exit_on_version_mismatch "$rc" "$raw"
     case "$rc" in
@@ -1138,7 +1158,7 @@ start_pipeline_test() {
         fi
         # 引数の検証は実行を始める前に行われるので、実行していないと言い切れる
         if grep -q "Invalid Command Arguments:" <<<"$raw"; then
-          echo "${script_name}: test run が引数の誤りで断られました（filter=${filter}、filter-type=${filter_type}）。テストは実行していません。引数を直してください。" >&2
+          report_rejected_arguments "$script_name" "$filter" "$filter_type"
           report_reason_once "$raw" "$start_err"
           exit 2
         fi
