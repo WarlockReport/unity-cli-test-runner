@@ -3,7 +3,10 @@
 # unity-cli-test-runner スキルの各スクリプトが共有するヘルパー関数。
 # 単体では実行せず、各スクリプトから `source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"` で読み込んで使う。
 #
-# 一時的失敗（リトライすれば解消しうる失敗）には3種類ある。
+# 一時的失敗（リトライすれば解消しうる失敗）には3種類ある。さらに、コマンドを「送れていない」ことが分かるものと、
+# 「実行されたかもしれない」もの（is_maybe_executed_failure）に分かれる。何度実行しても同じ読み取り系は
+# run_unity_cmd_resilient でどちらも再送するが、テストの起動のように二重実行を避けたい呼び出しは
+# run_unity_cmd_start を使い、後者では再送しない。
 #
 # 1. Pipelineサーバーへの到達不能
 #    ドメインリロード中（コンパイル完了後の数秒間、およびPlayModeへの遷移直後）、Unity側の
@@ -40,6 +43,9 @@
 #   Pipeline に届かない      … 終了コード 12（PIPELINE_UNREACHABLE。"Found a running Unity Editor ... but its Pipeline server
 #                              isn't reachable"）。エディタは見つかったがサーバーが応答しない状態で、再コンパイル後のドメインリロード中に
 #                              出る（利用プロジェクトでの実測、2026-11-13。EDITOR_NOT_RUNNING に続いて出ることもある）
+#   接続できない             … 終了コード 12（EDITOR_CONNECTION_REFUSED。"Cannot connect to Unity Editor Pipeline server at ..."）
+#   コマンドを受け付けない   … 終了コード 14（EDITOR_NOT_READY。PlayMode 突入中・スクリプトのリロード中。実地検証済み、CLI 1.4.0、2026-12-30）
+#   途中で接続を失った       … EDITOR_CONNECTION_LOST。届いたあとで切れたので、実行されたかもしれない
 # 終了コード 12 は一律には一時的扱いにしない。待っても解消しない失敗まで巻き込み、予算を使い切ってから止まると原因が見えにくくなるため、
 # 一時的と分かっているコード・文言だけを照合する。
 # CLI の changelog には、busy（読み込み中・コンパイル中・リロード中・同時実行の上限超過）が終了コード 17（EDITOR_BUSY）、
@@ -65,9 +71,12 @@
 # ヒアストリング（`grep -q … <<<"$var"`）なら書き手のプロセスが無いので起きない。
 # 入力を最後まで読む jq へのパイプ（`printf … | jq -e`）はこの問題を起こさないので、そのままでよい。
 
+# AI エージェント向けの案内文を unity CLI の出力に混ぜさせない（応答の解析と文言の照合の邪魔になるため）。
+export UNITY_NO_AGENT_HINTS=1
+
 is_transient_pipeline_unreachable() {
   local raw="$1"
-  grep -qE "No Unity Editor instances found with reachable Pipeline servers|No Pipeline instance found for project|Network error: An error occurred while sending the request|Invalid response format from Pipeline server|the Editor closed the connection|Pipeline server isn't reachable|\"code\"[[:space:]]*:[[:space:]]*\"(EDITOR_NOT_RUNNING|PIPELINE_UNREACHABLE)\"" <<<"$raw"
+  grep -qE "No Unity Editor instances found with reachable Pipeline servers|No Pipeline instance found for project|Network error: An error occurred while sending the request|Invalid response format from Pipeline server|the Editor closed the connection|Pipeline server isn't reachable|Cannot connect to Unity Editor Pipeline server|\"code\"[[:space:]]*:[[:space:]]*\"(EDITOR_NOT_RUNNING|PIPELINE_UNREACHABLE|EDITOR_CONNECTION_REFUSED|EDITOR_NOT_READY|EDITOR_CONNECTION_LOST)\"" <<<"$raw"
 }
 
 # 0.6以降のbusy応答を検出する。`unity` CLIが503応答をどう整形するかは版によって異なりうるため、
@@ -77,6 +86,23 @@ is_transient_pipeline_unreachable() {
 is_transient_busy() {
   local raw="$1"
   grep -qE '"retryable"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"busy"|503 Service Unavailable|Server Busy|429 Too Many Requests|Too Many Queued (Commands|Jobs)|"code"[[:space:]]*:[[:space:]]*"EDITOR_BUSY"' <<<"$raw"
+}
+
+# 同時実行の上限超過（待ち行列に入る前に断られるので、コマンドは送れていない）以外の EDITOR_BUSY かどうか。
+# メインスレッドが応答しない場合を含み、コマンドは受け取られて、あとで実行されうる。
+is_busy_after_accept() {
+  local raw="$1"
+  grep -qE '"code"[[:space:]]*:[[:space:]]*"EDITOR_BUSY"' <<<"$raw" || return 1
+  ! grep -qE 'too many commands|503 Service Unavailable|Server Busy|429 Too Many Requests|Too Many Queued (Commands|Jobs)' <<<"$raw"
+}
+
+# 失敗したコマンドが、実行されたかもしれないものかどうか（送ったあとで接続が切れた・応答が壊れた・受け取られたまま busy）。
+# 当てはまらない一時的失敗は、コマンドが送れていないので、そのまま再送しても二重実行にならない。
+# 使い方: is_maybe_executed_failure <応答>   戻り値: 0=実行されたかもしれない / 1=それ以外
+is_maybe_executed_failure() {
+  local raw="$1"
+  grep -qE 'the Editor closed the connection|Invalid response format from Pipeline server|"code"[[:space:]]*:[[:space:]]*"EDITOR_CONNECTION_LOST"' <<<"$raw" && return 0
+  is_busy_after_accept "$raw"
 }
 
 # 「コマンドまたは引数が見つからない」応答かどうか。0.9 以降は旧名を "No command named '<名前>' is available. ..."
@@ -122,7 +148,7 @@ is_cli_error_envelope() {
 }
 
 # 標準出力が unity CLI 1.0.0-beta.15 以前のエンベロープ（結果を data.result に包む形）かどうか。
-# CLI 1.0 はエンベロープを付けないため、これが見えたら CLI が古い（このプラグインは CLI 1.0 以降が前提）。
+# CLI 1.0 以降はエンベロープを付けないため、これが見えたら CLI が古い（このプラグインは CLI 1.4.0 以降が前提）。
 is_legacy_cli_envelope() {
   printf '%s' "$1" | jq -e 'type == "object" and (.data | type) == "object" and (.data | has("command"))' >/dev/null 2>&1
 }
@@ -206,6 +232,11 @@ is_main_thread_timeout() {
   grep -qE 'did not complete within|timed out after' <<<"$raw"
 }
 
+# モーダルダイアログが原因かもしれないが断定はできないときの案内を、標準エラーに出す。
+report_possible_dialog() {
+  echo "  ダイアログの可能性があります。Unityエディタにモーダルダイアログが出ていないかをユーザーに確かめてもらってください。" >&2
+}
+
 # 前のコマンドが終わっていないため、コマンドが始められないまま時間切れになった失敗かどうか
 # （"'<cmd>' did not start within its N s timeout while waiting for another command to finish; it did not run."。
 # 実機で、取り消されたテスト実行のコマンドが終わらずに残っている間に観測した。2026-12-19）。
@@ -238,6 +269,7 @@ report_queued_behind_other_command() {
 #         2=判別できない。script recompile_status 自体が前のコマンドの終了待ちで始められなかった
 #           （テストのコマンドが出したダイアログが開いたままのとき、実機でこうなった。2026-12-19）。
 #           前のコマンドがダイアログで止まっているか、まだ実行中なので、呼び出し元は report_queued_behind_other_command で案内する
+#           （ダイアログの可能性があることは、ここで標準エラーに案内する）
 # プローブ自体が「コマンドが見つからない」で失敗した場合は、ダイアログでもハングでもなく版の組み合わせの
 # ずれなので、exit_on_version_mismatch で終える（戻らない）。0.9 未満のサーバーでは、同名のフラットな
 # コマンドがある `console clear` 等が引数エラーで失敗し、ここで初めて版のずれが分かることがある。
@@ -254,6 +286,7 @@ is_blocked_by_dialog() {
     exit_on_version_mismatch 3 "$UNITY_CMD_OUT"
   fi
   if is_queued_behind_other_command "$UNITY_CMD_DIAG"; then
+    report_possible_dialog
     return 2
   fi
   return 1
@@ -297,6 +330,10 @@ ${UNITY_CMD_ERR}"
 report_unity_cmd_failure() {
   local out="$1" rc="${2:-}"
   local rc_note=""
+  # ダイアログ中でも終了コード 18 ではなく busy で返ることがありうるので、可能性を添える
+  if is_busy_after_accept "$out"; then
+    report_possible_dialog
+  fi
   [ -n "$rc" ] && rc_note="（unity cmd 終了コード ${rc}）"
   if [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
     echo "  unity cmd の応答は空でした${rc_note}。応答前のタイムアウト、またはCLI自体の失敗の可能性があります。" >&2
@@ -320,11 +357,27 @@ report_unity_cmd_failure() {
 #      標準出力が空なら標準エラーの理由を出す。exit_on_version_mismatch に渡す
 #   4  モーダルダイアログがエディタを塞いでいる（unity CLI の終了コード 18）。リトライしても解消しないので即座に返す
 #
+# 実行されたかもしれない失敗も再送するので、何度実行しても同じ結果になる呼び出し（状態の照会など）に使う。
 # 使い方: run_unity_cmd_resilient <timeout秒> <リトライ予算秒> <unity cmdへの引数...>
 run_unity_cmd_resilient() {
-  local timeout="$1"
-  local retry_budget="$2"
-  shift 2
+  run_unity_cmd_with_retry 0 "$@"
+}
+
+# テストの起動のように、二重に実行させたくないコマンド用。送れていない一時的失敗だけをリトライする。
+# 戻り値と出力は run_unity_cmd_resilient の 0〜4 に加えて次の 1 つ:
+#   5  実行されたかもしれない失敗（is_maybe_executed_failure）。再試行せずに戻る。応答は標準出力
+# 使い方: run_unity_cmd_start <timeout秒> <リトライ予算秒> <unity cmdへの引数...>
+run_unity_cmd_start() {
+  run_unity_cmd_with_retry 1 "$@"
+}
+
+# 上の 2 つの本体。直接は呼ばない。
+# 使い方: run_unity_cmd_with_retry <実行されたかもしれない失敗で止まるか 0|1> <timeout秒> <リトライ予算秒> <unity cmdへの引数...>
+run_unity_cmd_with_retry() {
+  local stop_on_maybe_executed="$1"
+  local timeout="$2"
+  local retry_budget="$3"
+  shift 3
 
   local retry_interval=1
   local elapsed=0
@@ -361,6 +414,11 @@ run_unity_cmd_resilient() {
         echo "$UNITY_CMD_ERR"
       fi
       return 1
+    fi
+
+    if [ "$stop_on_maybe_executed" = "1" ] && is_maybe_executed_failure "$UNITY_CMD_DIAG"; then
+      echo "$UNITY_CMD_DIAG"
+      return 5
     fi
 
     if [ "$elapsed" -ge "$retry_budget" ]; then
