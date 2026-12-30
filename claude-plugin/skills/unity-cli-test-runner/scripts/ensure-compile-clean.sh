@@ -30,8 +30,10 @@
 #      場合を含む）。前のコマンドが終わっていないため内部の呼び出しを始められなかった場合（標準エラーに
 #      「前のコマンドがまだ終わっていない」と出る。そのコマンドがダイアログで止まっている可能性もある）もこの終了コード。
 #      Play Mode の中でコンパイルを断られた場合（標準エラーに「Play Mode を終えてから」と出る。ハングではない。
-#      Play Mode は勝手に終わらせず、ユーザーに終えてもらう）もこの終了コード。それ以外は、
-#      盲目的に再試行せず、スキルの「ハング・タイムアウト時の対応」に従う
+#      Play Mode は勝手に終わらせず、ユーザーに終えてもらう）もこの終了コード。
+#      Play Mode の中で断られたか、結果が出ないまま予算が切れたときに、テスト実行が残っていれば、標準エラーに
+#      「残っているのはテスト実行です」と出る（このスクリプトからは取り消さない。前のテストが時間切れになった後に起きる）。
+#      それ以外は、盲目的に再試行せず、スキルの「ハング・タイムアウト時の対応」に従う
 #   3  script recompile_status から failed / compilationFailed を取り出せず、エラー有無を確実に
 #      判定できなかった。標準出力の生JSONを確認して手動判断する
 #      （console get の応答が想定外でも判定自体は script recompile_status で済んでいるため、
@@ -242,6 +244,19 @@ exit_on_editor_status_failure() {
   esac
 }
 
+# コンパイルが進まない理由が、残っているテスト実行かどうかを 1 回だけ読み、そうなら標準エラーに出す。
+# テスト実行の間、Unity はリロードを止めるか、PlayMode のテストなら Play Mode に入ったままになる。
+# ここからは取り消さない。このスクリプトはテストを流さない利用者も使うので、ほかの利用者のテストを止めうるため。
+# 戻り値: 0=残っていた（案内を出した） / 1=残っていない、または読めない（何も出さない）
+report_leftover_test_run() {
+  local payload
+  run_unity_cmd_capture wr.testrunner batch_test_status --json --timeout 10 >/dev/null 2>&1 || true
+  payload="$(extract_result_payload "$UNITY_CMD_OUT")" || return 1
+  [ "$(json_field "$payload" frameworkActive)" = "true" ] || return 1
+  echo "残っているのはテスト実行です（Test Framework の実行が終わっていません）。終わるまで、コンパイルは進まないことがあります。" >&2
+  echo "  ほかの利用者のテストかもしれないため、このスクリプトからは取り消しません。スキルの終了コード 2 の「残っているのはテスト実行です」の対応に従ってください。" >&2
+}
+
 # [2/5] エディタが落ち着いている（compiling/domainReloadInProgress が両方false）ときの codeLoadCount を
 # BASELINE_CODE_LOAD_COUNT に入れる。エディタ側のコンパイル・リロードがすでに走っていれば、落ち着くまで待つ。
 take_baseline_code_load_count() {
@@ -261,6 +276,7 @@ take_baseline_code_load_count() {
     esac
     if [ $((SECONDS - start)) -ge "$budget" ]; then
       echo "editor status が${budget}秒以内に落ち着かず（compiling/domainReloadInProgress が false にならない）、基準値を取れませんでした。ハング・タイムアウト時の対応に従ってください。" >&2
+      report_leftover_test_run || true
       exit 2
     fi
     sleep "$POLL_INTERVAL_SECONDS"
@@ -530,7 +546,10 @@ if [ "$rc" -ne 0 ]; then
   if grep -q 'Unity compiles scripts only after play mode exits' <<<"$recompile_raw"; then
     # Preferences の Script Changes While Playing が Recompile After Finished Playing のとき、Play Mode の中では断られる
     echo "Play Mode の中なので、Unity がコンパイルを断りました（Preferences > General > Script Changes While Playing が Recompile After Finished Playing）。" >&2
-    echo "  Play Mode を終えてから実行し直してください。ユーザーが操作中かもしれないので、勝手に終わらせず、終えてもらってください。" >&2
+    # テスト実行が残っているなら、Play Mode に入っているのはユーザーの操作ではなくテストなので、案内を変える
+    if ! report_leftover_test_run; then
+      echo "  Play Mode を終えてから実行し直してください。ユーザーが操作中かもしれないので、勝手に終わらせず、終えてもらってください。" >&2
+    fi
     exit 2
   fi
   if is_queued_behind_other_command "$recompile_raw"; then
@@ -576,6 +595,7 @@ case "$step4_rc" in
       if [ "$recovery_rc" -eq 2 ]; then
         report_dialog_block_and_exit
       fi
+      report_leftover_test_run || true
       exit 2
     fi
     ;;

@@ -70,6 +70,9 @@
 # （数十 KB の結果で、全件合格なのに終了コード 3 になる事例を確認した）。
 # ヒアストリング（`grep -q … <<<"$var"`）なら書き手のプロセスが無いので起きない。
 # 入力を最後まで読む jq へのパイプ（`printf … | jq -e`）はこの問題を起こさないので、そのままでよい。
+#
+# 空かもしれない応答を `jq -e` で判定するときは、先に is_blank で除く。jq 1.6 は、入力が空だとフィルターを評価しないまま
+# 終了コード 0 を返し、条件を満たしたと読めてしまうため（1.7 以降は 4）。
 
 # AI エージェント向けの案内文を unity CLI の出力に混ぜさせない（応答の解析と文言の照合の邪魔になるため）。
 export UNITY_NO_AGENT_HINTS=1
@@ -151,16 +154,23 @@ exit_on_old_cli() {
   exit 3
 }
 
+# 文字列が空、または空白だけかどうか。
+is_blank() {
+  ! [[ "$1" =~ [^[:space:]] ]]
+}
+
 # 標準出力が unity CLI 側のエラー（接続不能・切断・busy 等）のエンベロープかどうか。
 # CLI は CLI 側のエラーだけを {success:false, data, errors:[...]} で出し、コマンドの結果（自前コマンドの success:false を含む）には
 # data キーが無い。data は null とは限らず、PIPELINE_UNREACHABLE では接続先の候補（candidates）、busy では busyReason などが入る。
 is_cli_error_envelope() {
+  ! is_blank "$1" || return 1
   printf '%s' "$1" | jq -e 'type == "object" and .success == false and has("data") and (.errors | type) == "array"' >/dev/null 2>&1
 }
 
 # 標準出力が unity CLI 1.0.0-beta.15 以前のエンベロープ（結果を data.result に包む形）かどうか。
 # CLI 1.0 以降はエンベロープを付けないため、これが見えたら CLI が古い（このプラグインは CLI 1.4.0 以降が前提）。
 is_legacy_cli_envelope() {
+  ! is_blank "$1" || return 1
   printf '%s' "$1" | jq -e 'type == "object" and (.data | type) == "object" and (.data | has("command"))' >/dev/null 2>&1
 }
 
@@ -168,6 +178,7 @@ is_legacy_cli_envelope() {
 # プラグインと UPM パッケージは別々に更新されるため、新しいプラグインと古い UPM パッケージの組み合わせを
 # 黙って読み違えず、版のずれとして止めるために使う。
 is_legacy_upm_payload() {
+  ! is_blank "$1" || return 1
   printf '%s' "$1" | jq -e 'type == "object" and (has("Summary") or has("Results") or has("RequestId") or ((.results // [])[0] | type == "object" and has("FullName")))' >/dev/null 2>&1
 }
 
@@ -289,6 +300,7 @@ is_blocked_by_dialog() {
   local timeout="$1" failure="${2:-}"
   if run_unity_cmd_capture script recompile_status --json --timeout "$timeout" >/dev/null 2>&1; then
     is_main_thread_timeout "$failure" || is_busy_blocked_by_dialog "$failure" || return 1
+    ! is_blank "$UNITY_CMD_OUT" || return 1
     printf '%s' "$UNITY_CMD_OUT" | jq -e '.status | type == "string"' >/dev/null 2>&1
     return
   fi
@@ -640,17 +652,33 @@ send_cancel_command() {
   [ "$UNITY_CMD_RC" -eq 13 ] || is_command_not_found "$UNITY_CMD_DIAG"
 }
 
-# 指定した側のテスト実行が残っていれば取り消し、Test Framework の後片付けが終わるまで待つ（確認を含めて最大 15 秒）。
+# 指定した側のテスト実行が残っていれば取り消し、Test Framework の後片付けが終わるまで待つ（最大 15 秒）。
 # 後片付けの途中で次の実行を始めると、一時シーンの保存確認ダイアログで Editor が止まることがあるため、
 # テストを起動する前に own と pipeline の両方について呼ぶ。止められなければ exit 2 する（戻らない）。
-# 残っていない・最初の確認で状態を読めない・コマンドが無いときは何もせずに戻る（問題があれば、後の起動が同じ理由で失敗する）。
+# 最初の確認が一時的失敗（リロード中の切断など）に当たったら、読めるまで最大 15 秒読み直す。読めないまま起動へ進むと、
+# 残っている実行を見落として、その上に次の実行を重ねるため。
+# 残っていない・その間に読めなかった・コマンドが無いなど待っても変わらない理由で読めないときは、何もせずに戻る
+# （問題があれば、後の起動が同じ理由で失敗する）。
 # 使い方: cancel_running_tests <own|pipeline> <timeout秒> <スクリプト名>
 cancel_running_tests() {
   local side="$1" timeout="$2" script_name="$3"
-  local wait_budget=15 started=$SECONDS deadline cancel_delivered=0 read_failed failure=""
+  local wait_budget=15 started=$SECONDS deadline announced=0 cancel_delivered=0 read_failed failure=""
   deadline=$((started + wait_budget))
 
-  read_test_run_state "$side" "$deadline" "$timeout" || true
+  while ! read_test_run_state "$side" "$deadline" "$timeout"; do
+    # 一部だけ読めて running と分かれば、残りを読めなくても取り消しへ進む
+    [ "$TEST_RUN_STATUS" != "running" ] || break
+    is_transient_failure "$UNITY_CMD_DIAG" || break
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "残っているテスト実行があるかどうかを ${wait_budget}秒以内に確かめられませんでした。このまま先へ進みます。" >&2
+      break
+    fi
+    if [ "$announced" -eq 0 ]; then
+      announced=1
+      echo "一時的な切断のため、残っているテスト実行があるかどうかをまだ確かめられません。読めるまで待ちます（最大 ${wait_budget}秒）。" >&2
+    fi
+    poll_sleep "$started"
+  done
   if [ "$TEST_RUN_STATUS" = "running" ]; then
     echo "前のテスト実行が残っているため、取り消してから始めます（最大 ${wait_budget}秒待ちます）。" >&2
   elif [ "$TEST_FRAMEWORK_ACTIVE" = "true" ]; then
@@ -660,6 +688,9 @@ cancel_running_tests() {
     return 0
   fi
 
+  # 読めるまでに使った時間で、取り消しを待つ時間を削らない
+  started=$SECONDS
+  deadline=$((started + wait_budget))
   while true; do
     # 取り消しは切断で失われることがあるので、まだ running なら送り直す。frameworkActive だけが残っているときは、
     # 届いた後の後片付けの最中なので、届いたか分からない場合だけ送り直す
@@ -982,6 +1013,7 @@ read_pipeline_test_state() {
 #   PREVIOUS_STATE_KNOWN  … 読めたら 1。読めないまま控えると、後で見えた前の実行の id を新しい実行と取り違えるので、区別する
 #   PREVIOUS_TEST_STATUS / PREVIOUS_TEST_ID … 読めた status と id（一度も実行していなければ no_tests と空）
 # 読めなくても起動はする。起動の応答を受け取れれば、控えた状態は使わないため。
+# running と読めたら（id がまだ無くても）すぐに戻る。残っている実行があるので、呼び出し元は PIPELINE_TEST_STATUS を見て取り消しに戻る。
 # 使い方: remember_previous_test_state
 PREVIOUS_STATE_KNOWN=0
 PREVIOUS_TEST_STATUS=""
@@ -997,6 +1029,7 @@ remember_previous_test_state() {
       PREVIOUS_TEST_ID="$PIPELINE_TEST_ID"
       return 0
     fi
+    [ "$PIPELINE_TEST_STATUS" != "running" ] || return 0
     [ "$SECONDS" -lt "$deadline" ] || return 0
     poll_sleep "$started"
   done
@@ -1191,7 +1224,7 @@ start_pipeline_test() {
 #   3  版の組み合わせのずれ、別の実行の結果を読んでいる、応答が想定外の形
 # 使い方: run_pipeline_test_async <EditMode|PlayMode> <filter> <filter-type> <timeout秒> <ポーリング予算秒> <スクリプト名>
 run_pipeline_test_async() {
-  local mode="$1" filter="$2" filter_type="$3" timeout="$4" poll_budget="$5" script_name="$6"
+  local mode="$1" filter="$2" filter_type="$3" timeout="$4" poll_budget="$5" script_name="$6" attempt
 
   # 起動した後に秒数の誤りで止まると、テストだけが残る。何も始めないうちに確かめる
   timeout="$(parse_positive_seconds "$script_name" timeout "$timeout")" || exit 2
@@ -1199,10 +1232,19 @@ run_pipeline_test_async() {
   START_WATCH_SECONDS="$(parse_positive_seconds "$script_name" START_WATCH_SECONDS "$START_WATCH_SECONDS")" || exit 2
 
   echo "[1/3] 残っているテスト実行を確認" >&2
-  cancel_running_tests own "$timeout" "$script_name"
-  cancel_running_tests pipeline "$timeout" "$script_name"
-  # 取り消しは test status の status と id を書き換えることがあるので、済んでから控える
-  remember_previous_test_state
+  # 確認のときに読めなかった実行が、控えるときに初めて running と見えることがある。その上に重ねて始めないよう、取り消しに戻る。
+  # ほかの利用者が流し続けていると終わらないので、回数を限る
+  for attempt in 1 2 3; do
+    cancel_running_tests own "$timeout" "$script_name"
+    cancel_running_tests pipeline "$timeout" "$script_name"
+    # 取り消しは test status の status と id を書き換えることがあるので、済んでから控える
+    remember_previous_test_state
+    [ "$PIPELINE_TEST_STATUS" = "running" ] || break
+  done
+  if [ "$PIPELINE_TEST_STATUS" = "running" ]; then
+    echo "${script_name}: 前のテスト実行を ${attempt} 回取り消しても、test status が running のままです（ほかの利用者が同じ Editor でテストを流している可能性があります）。新しい実行は始めていません。ハング・タイムアウト時の対応に従ってください。" >&2
+    exit 2
+  fi
 
   echo "[2/3] test run --mode ${mode} --filter ${filter} --filter-type ${filter_type} --async-tests を起動" >&2
   start_pipeline_test "$script_name" "$timeout" "$mode" "$filter" "$filter_type"

@@ -20,7 +20,9 @@ namespace TestRunnerCli
     {
         private const string UnavailableWarnedKey = "TestRunnerCli.SignalTickUnavailableWarned";
 
-        /// <summary>更新を促す間隔（ミリ秒）。約 60Hz。間引かないと CPU のコアを 1 つ使い切る。</summary>
+        /// <summary>更新を促す間隔（ミリ秒）。間引かないと CPU のコアを 1 つ使い切る。
+        /// これは促す間隔で、実際に更新される間隔ではない。実際の更新は OS の都合で遅くなり、macOS の背面では約 10 回/秒だった
+        /// （促さないときは約 6〜7 回/秒。2026-12-30 に計測）。</summary>
         private const long IntervalMs = 16;
 
         private static readonly Action _signalTick = FindSignalTick();
