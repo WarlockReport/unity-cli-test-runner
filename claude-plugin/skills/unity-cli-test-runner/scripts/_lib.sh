@@ -762,15 +762,17 @@ parse_positive_seconds() {
 TEST_RESULT=""
 wait_test_result() {
   local side="$1" script_name="$2" poll_budget="$3" run_id="$4"
-  local status_command id_key id_origin status_label
+  local status_command id_key id_origin status_label run_label
   if [ "$side" = "own" ]; then
     status_command=(wr.testrunner batch_test_status)
     id_key=requestId
     id_origin="起動に渡した request-id"
+    run_label="自前コマンド、request-id ${run_id}"
   else
     status_command=(test status)
     id_key=id
     id_origin="起動した実行の id"
+    run_label="本体の test run、id ${run_id}"
   fi
   status_label="${status_command[*]}"
   local started=$SECONDS call_timeout is_last_read=0 rc payload status="" status_id message last_failure=""
@@ -839,6 +841,8 @@ wait_test_result() {
   done
 
   echo "${script_name}: テスト実行が${poll_budget}秒以内に完了状態になりませんでした（最終状態: ${status:-不明}）。ハング・タイムアウト時の対応に従ってください。" >&2
+  # 報告を受け取った側が、残った実行を自分のものと確かめて取り消せるように、id を残す
+  echo "  追っていた実行: ${run_label}（残っていることがあります。報告にはこの行をそのまま含めてください）" >&2
   if [ -n "$last_failure" ]; then
     report_unity_cmd_failure "$last_failure" "$rc"
   fi
@@ -951,7 +955,7 @@ run_own_test_async() {
     fi
   fi
 
-  echo "[3/3] wr.testrunner batch_test_status をポーリング（予算 ${poll_budget}秒）" >&2
+  echo "[3/3] wr.testrunner batch_test_status をポーリング（request-id ${request_id}、予算 ${poll_budget}秒）" >&2
   wait_test_result own "$script_name" "$poll_budget" "$request_id"
 
   if printf '%s' "$TEST_RESULT" | jq -e '.summary.total == 0' >/dev/null 2>&1; then
