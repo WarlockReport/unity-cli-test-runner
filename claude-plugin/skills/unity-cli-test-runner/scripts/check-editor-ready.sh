@@ -19,7 +19,7 @@
 #
 # 終了コード:
 #   0  `unity cmd editor status` が成功し、状態(.status)が "ready"
-#   1  `unity cmd editor status` は成功したが、状態が "ready" 以外（生の値を標準出力に出す。
+#   1  `unity cmd editor status` は成功したが、状態が "ready" 以外（生の値を標準エラーに出す。標準出力は空。
 #      未知の状態値を決め打ちで再試行せず報告する）。モーダルダイアログがメインスレッドを塞いでいる場合
 #      （unity CLI の終了コード 18、または editor status がタイムアウトし script recompile_status は応答した場合）と、
 #      前のコマンドが終わっていないため editor status（またはダイアログ判別の script recompile_status）を始められなかった場合も
@@ -31,7 +31,7 @@
 #   3  応答は得られたが、想定した形状(.status)でパースできなかった（防御的フォールバック。
 #      標準出力の生JSONを確認して手動判断する）。
 #      また、unity cmd がコマンドまたは引数を見つけられなかった場合（プラグイン・UPMパッケージ・com.unity.pipeline の
-#      版の組み合わせが揃っていない疑い。unity CLI が 1.0.0 より古い場合を含む。標準エラーに診断が出る。
+#      版の組み合わせが揃っていない疑い。unity CLI が 1.4.0 より古い場合を含む。標準エラーに診断が出る。
 #      再試行せず版を揃えてもらう）もこの終了コードになる
 
 set -euo pipefail
@@ -43,6 +43,9 @@ source "${SCRIPT_DIR}/_lib.sh"
 PROJECT_PATH="${1:-}"
 CLI_TIMEOUT=30
 ONESHOT_RETRY_BUDGET_SECONDS=15
+
+# 古い CLI は応答の形やコマンドが違い、後の失敗からは原因を辿りにくいので、最初の `unity cmd` より前に版を確かめる
+exit_on_old_cli
 
 # `unity cmd` は対象エディタに接続できない場合、非ゼロ終了する。出力（JSON）は得られるので、
 # CLI呼び出し自体の失敗を出力の中身で判定するため、終了コード無視で出力を取得する。

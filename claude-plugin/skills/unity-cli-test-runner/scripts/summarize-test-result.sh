@@ -40,7 +40,7 @@
 #
 # 終了コード:
 #   0  要約を出力した（FAILの有無は問わない）
-#   2  引数不正、ファイルが無い、JSONとしてパースできない
+#   2  引数不正、ファイルが無い、ファイルが空、JSONとしてパースできない
 #   3  想定したパスから summary を取り出せなかった。標準出力には `SOURCE` 行のみを出し
 #      （SUMMARY等は出さない）、診断メッセージと生JSONの先頭は標準エラーへ出す
 #
@@ -66,6 +66,12 @@ esac
 
 if [ ! -f "$RESULT_FILE" ]; then
   echo "結果JSONファイルが見つかりません: ${RESULT_FILE}" >&2
+  exit 2
+fi
+
+# jq 1.6 は空の入力で `jq -e` が 0 を返し、次の検査をすり抜けるので、空（空白だけを含む）を先に除く
+if ! grep -q '[^[:space:]]' "$RESULT_FILE"; then
+  echo "結果JSONファイルが空です: ${RESULT_FILE}" >&2
   exit 2
 fi
 

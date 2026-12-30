@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-13)
+Accepted (2026-11-13)。起動と照合のしかたは [ADR-0037](0037-idempotent-test-start.md) で変えた
 
 ## Context
 
@@ -69,3 +69,14 @@ PlayMode の `test status` は `summary` が小文字で `results[]` だけ Pasc
   `run-tests-filtered-editmode.sh` → 0（12 件）、`run-tests-filtered-playmode.sh` → 0（4 件）。存在しない名前のバッチ EditMode → 0（標準エラーに案内）
 - `e2e/run-all.sh`: 一致 58 件 / 不一致 0 件。`e2e/run-all.sh --pipeline 1.0.0`: 一致 58 件 / 不一致 0 件、後片付け成功
   （0.10 時点の 59 件から 1 件減ったのは、カンマ区切りの testName の罠の照合が「0 件の SUMMARY」から「終了コード 1」の 1 件になったため）
+
+### 追記 (2026-12-30) — 起動と照合のしかたを変えた
+
+応答の形（camelCase の 1 形式）と、旧形式を版のずれとして止める方針は変わらない。`com.unity.pipeline` 1.2 への対応で、次を変えた。
+
+- **自前の EditMode コマンドも非同期にした**。Decision の 2 で「非同期にしても得が無い」としたが、同期のままでは応答を失うと
+  結果を取り戻せず、送り直すと二重に実行される（[ADR-0037](0037-idempotent-test-start.md)）
+- **ベースラインの比較と `testName` の手がかり確認をやめ、実行の id で照合する**。Decision の 3 の、0 件のときの猶予や
+  「変化を観測したら今回の結果とみなす」扱いも要らなくなった
+- 一致 0 件は、`test run` の起動の時点で終了コード 2（`No EditMode tests matched ...`）で断られるようになった。
+  スクリプトの終了コードは 1 のまま

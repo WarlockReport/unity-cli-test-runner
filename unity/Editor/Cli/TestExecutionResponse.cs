@@ -16,7 +16,7 @@ namespace TestRunnerCli
     /// （Temp/testrunner_cli_batch_status.json、batch_test_statusで取得）を使うため持たない。
     ///
     /// 追加したプロパティのJSONキーは com.unity.pipeline 1.0 の test status と同じ camelCase にそろえる。
-    /// スクリプトは本体の test status と自前コマンドの結果を同じ形（status・summary・results[].fullName）で読む。</summary>
+    /// 起動コマンドは結果を待たずに返るため、応答の summary・results は空のまま。結果は batch_test_status が返す。</summary>
     [Serializable]
     public sealed class TestExecutionResponse : CommandExecutionResponse
     {
@@ -35,16 +35,10 @@ namespace TestRunnerCli
         /// <summary>適用したフィルタの内容。</summary>
         [JsonProperty("filterApplied")]
         public string FilterApplied { get; set; }
-        /// <summary>PlayMode の非同期実行を識別する ID。起動応答だけが値を持ち、完了ステータスの
-        /// requestId と照合して、前回の実行結果を読んでいないかを確かめるために使う。</summary>
+        /// <summary>実行を識別する ID。batch_test_status の requestId と照合して、前回の実行結果を読んでいないかを
+        /// 確かめるために使う。拒否したときは null。</summary>
         [JsonProperty("requestId")]
         public string RequestId { get; set; }
-        /// <summary>実行の状態。同期の EditMode 実行が結果を返すときだけ "completed" を入れる
-        /// （test status の完了状態と同じ値）。拒否時・PlayMode の起動応答では null で、JSONに出さない。
-        /// 基底の CommandExecutionResponse.Status（サーバーの状態を表す）とは別の意味なので、new で隠して別に持つ
-        /// （基底のものに入れると、Pipeline や CLI がサーバー側の状態として解釈しうるため）。</summary>
-        [JsonProperty("status", NullValueHandling = NullValueHandling.Ignore)]
-        public new string Status { get; set; }
 
         /// <summary>コレクションを初期化した空のレスポンスを作る。</summary>
         public TestExecutionResponse()

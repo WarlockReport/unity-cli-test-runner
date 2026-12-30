@@ -2,6 +2,62 @@
 
 All notable changes to this package are documented in this file.
 
+## [1.2.0] - 2026-12-30
+
+Claude Code プラグインも必ず 1.2.0 に揃えること。1.0.3 以前のプラグインと組み合わせると、EditMode のバッチ・絞り込み実行は、
+テストを流さず、プラグインの更新を促す文を出して終了コード 2 で止まる（下の非同期化のため）。
+
+### Changed
+
+- **（破壊的変更）EditMode のコマンドを非同期にした**: `run_tests_batch_editmode` / `run_tests_filtered_editmode` は、PlayMode と同じく
+  起動だけして `result: "running"` を返す。結果は `batch_test_status` をポーリングして読む。同期のままでは、応答を失ったときに
+  結果を取り戻せず、送り直すと二重に実行されるため。この 2 本は `--request-id` が無いと、テストを始めずに断る
+  （`errorCode: "REQUEST_ID_REQUIRED"`）。同期を前提にした古いプラグインが、起動の応答を「0 件」の結果と読むのを防ぐため
+- **（破壊的変更）`com.unity.pipeline` 1.2.0 以降と `com.unity.test-framework` 1.4.0 以降が必須になった**: どちらかが無いか古い
+  プロジェクトでは、本パッケージのコードはコンパイル対象から外れる。`com.unity.pipeline` 1.0.x を使い続ける場合は `#v1.0.3` に固定する。
+  1.1.x に対応する版は無いので、1.2 へ上げる
+- **未保存の変更があるシーンか、開いている Prefab Mode があると、テストを始めずに断る**（`errorCode: "UNSAVED_CHANGES"`。
+  Prefab Mode は未変更でも断る）。Test Framework が保存確認のダイアログで Editor を止めるか、Prefab Mode を閉じて prefab を
+  元の内容に戻すため
+- **Test Framework の前の実行が終わっていなければ、テストを始めずに断る**（`errorCode: "PREVIOUS_RUN_ACTIVE"`）。前の実行が
+  本パッケージのものなら、取り消したうえで断る。後片付けの途中で次を始めると、一時シーンの保存確認ダイアログで Editor が止まることがあるため
+- EditMode のコマンドの `timeout` に、`unity cmd` の `--timeout` の値が届くようになった（型を `double` にした。以前は届かず、
+  常に既定の 300 秒で打ち切っていた）
+
+### Added
+
+- 起動コマンド 4 本に引数 `--request-id` を足した。直近の実行と同じ ID で送り直しても、二重に実行されず、受け付け済みの応答を返す
+- `wr.testrunner unsaved_state`: 未保存の変更があるシーンと、開いている Prefab Mode を返す。保存も破棄もしない
+- `batch_test_status` の応答に `frameworkActive`（起動元を問わず、Test Framework の実行が残っているか）を足した。
+  実行中の応答にも `requestId`・`mode`・`filterApplied` が入る
+- 本パッケージのコマンドで始めた実行の間、Editor のウィンドウが背面にあっても更新が続くようにした。`com.unity.pipeline` の
+  auto-tick は 1.1 から既定で無効になり、背面の EditMode の実行が遅くなっていた
+
+### Fixed
+
+- `batch_cancel_tests`・時間切れ・次の起動が、結果の収集をやめるだけでなく、Test Framework の実行そのものを取り消すようにした。
+  以前は実行が残り、次の実行と重なって、前の実行の結果を今回の結果として返すことがあった
+- 別のテスト実行（`test run`・Test Runner ウィンドウなど）が割り込んだとき、その結果を自分の結果として返さず、`error` で終わるようにした
+- Test Framework が開始前に実行を失敗させたときや、保存確認ダイアログのキャンセルなどで実行が通知なしに消えたときに、
+  `running` のまま残らず `error` で終わるようにした
+- EditMode の実行が途中でドメインリロードをまたいでも、完了を受け取り、リロードの前の結果も含めて返すようにした
+
+### 同時に更新した Claude Code プラグイン（1.2.0）の変更
+
+- **`unity` CLI 1.4.0 以降が必須になった**。`check-editor-ready.sh` が版を確かめ、古ければ終了コード 3 で `unity self-update` を案内する
+- テストの起動の応答を失っても、二重に実行しない。結果は実行の id で照合する。前回の結果との比較と、テスト名の手がかりによる
+  確認（終了コード 3 の誤検知の原因になっていた）は廃止した
+- 起動の前に、残っているテスト実行を取り消し、後片付けが終わるのを待つ。ドメインリロード中の切断で残っているかどうかを読めないときは、
+  読めるまで待つ（最大 15 秒）
+- `check-dirty-scenes.sh` が、開いている Prefab Mode も終了コード 1 で報告する。実行スクリプト 6 本も、未保存の変更か Prefab Mode で
+  断られたら終了コード 1 を返す
+- EditMode の実行スクリプトにもポーリング予算の引数を足した（省略時は `timeout` と同じ秒数）。予算は経過時間で測る
+- `ensure-compile-clean.sh` が、リロードの起きないコンパイルを予算を使い切らずに完了とみなす。エラーが残ったままの再確認でも、
+  エラーの内容を出す。Play Mode の中でコンパイルを断られたときは、Play Mode を終えるよう案内する（終了コード 2）。
+  時間切れなどで残ったテスト実行がコンパイルを止めているときは、そのことを標準エラーに出す（取り消しはしない）
+- テストが時間切れになった後に流し直すときの、残った実行の取り消し方をスキルの手順に加えた
+- リロード中の `EDITOR_CONNECTION_REFUSED`・`EDITOR_NOT_READY`・`EDITOR_CONNECTION_LOST` も一時的な切断として扱う
+
 ## [1.0.3] - 2026-12-24
 
 Unity 側パッケージのコードに変更は無く、Claude Code プラグインと版を揃えるための更新。

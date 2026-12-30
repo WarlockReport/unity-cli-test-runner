@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-10-17)
+Accepted (2026-10-17)。手がかりの確認は廃止し、[ADR-0037](0037-idempotent-test-start.md) の id での照合に置き換わった
 
 ## Context
 

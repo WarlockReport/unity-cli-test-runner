@@ -16,10 +16,9 @@ description: Unity CLI（`~/.unity/bin/unity cmd`、Pipelineサーバー経由�
 
 ## 前提
 
-- 対象Unityプロジェクトの `com.unity.pipeline` は **1.0.0 以降**、`unity` CLI は **1.0.0 以降**であること。
-  CLI 1.0 は `--json` の出力から `success`/`data`/`target` の外枠（エンベロープ）を外して結果だけを出し、
-  Pipeline 1.0 はテスト結果のキーを camelCase にした。スクリプトはこの形だけを読む（古い CLI・古い UPM パッケージでは
-  終了コード 3 で版のずれを報告する）。0.10 を使い続ける場合は README の版固定の手順に従う
+- 対象Unityプロジェクトに `com.unity.pipeline` **1.2.0 以降の 1.x**、`com.unity.test-framework` **1.4.0 以降**、
+  このプラグインと同じ版の UPM パッケージ（`com.warlockreport.unity-cli-test-runner`）が入っていて、`unity` CLI が **1.4.0 以降**であること。
+  揃っていなければスクリプトが終了コード 3 で版のずれを報告する。古い版を使い続ける場合は README の版固定の手順に従う
 - 各コマンドには必ず明示的な `--timeout <秒>` を付ける
 - エディタの起動確認はワークフローのステップ0（`${CLAUDE_SKILL_DIR}/scripts/check-editor-ready.sh`）で行う
 - 本ドキュメントのコマンドに書かれたパスは、スキルの読み込み時にこのスキルのディレクトリの絶対パスへ
@@ -38,7 +37,7 @@ description: Unity CLI（`~/.unity/bin/unity cmd`、Pipelineサーバー経由�
 - [ ] 1. コンパイル状態の確定
 - [ ] 2. 全テスト対象の解決
 - [ ] 3. 対象を実行グループへ分類
-- [ ] 4. 未保存シーンの確認
+- [ ] 4. 未保存シーンと Prefab Mode の確認
 - [ ] 5. 実行（グループごと）
 - [ ] 6. 結果確認・報告（全グループ集約）
 ```
@@ -61,34 +60,18 @@ ${CLAUDE_SKILL_DIR}/scripts/check-editor-ready.sh
 | 1 | 起動中エディタは見つかったが status が ready 以外、**またはメインスレッドがモーダルダイアログで塞がれている**（unity CLI がダイアログを報告した場合を含む）、または前のコマンドがまだ終わっていないため `editor status` を始められなかった（標準エラーに「前のコマンドがまだ終わっていない」と出る） | 標準エラー出力の内容をそのまま報告する。ダイアログブロックと判定された場合は、エディタの再起動ではなく**開いているダイアログを閉じてもらう**よう依頼する（下記「ダイアログブロックの判別」参照）。前のコマンド待ちなら、ダイアログが出ていないかを確かめてもらい、出ていなければ前のコマンドが終わるまで待つ |
 | 2 | 起動中エディタが見つからない、リトライ予算（15秒）を使い切ってもなお `unity cmd editor status` が失敗/タイムアウト、または `editor status` がダイアログ以外の理由で失敗した（標準エラーに詳細が出る） | Unityエディタが起動していないか未接続。ユーザーに手動起動を依頼する（ドメインリロード中の一時的な切断も、ダイアログブロックもスクリプト内部で判別済みなので、ここに到達した場合は本当に未起動/未接続の可能性が高い）。ただし標準エラーの応答が接続の失敗ではなく `editor status` 自体の失敗（Pipeline 側のエラー）を示している場合は、起動を依頼せずその内容をそのまま報告する |
 | 3 | 応答は得られたが想定した形式でパースできなかった | 標準出力の生JSONを確認して手動判断する |
-| 3 | `unity cmd` がコマンドまたは引数を見つけられなかった、または `unity` CLI が 1.0.0 より古い（標準エラーに版のずれの診断が出る） | 再試行しない。プラグイン・UPMパッケージ・`com.unity.pipeline`・`unity` CLI の版の組み合わせが揃っていない。標準エラーの案内（CLI を上げる／版を揃える）をそのままユーザーに伝える |
+| 3 | `unity cmd` がコマンドまたは引数を見つけられなかった、または `unity` CLI が 1.4.0 より古い（標準エラーに版のずれの診断が出る） | 再試行しない。プラグイン・UPMパッケージ・`com.unity.pipeline`・`unity` CLI の版の組み合わせが揃っていない。標準エラーの案内（CLI を上げる／版を揃える）をそのままユーザーに伝える |
 
-**ダイアログブロックの判別（実測済み、2026-09-06）**: `editor status` は `MainThreadRequired` なので、
-モーダルダイアログでエディタのメインスレッドが塞がれていると「未起動」と区別が付かない形で失敗する。
-そのため `check-editor-ready.sh` は、`editor status` がタイムアウトした場合にメインスレッド不要の
-`script recompile_status` を1回だけ試し、**そちらが正常応答するなら「Pipelineサーバーは生きていて
-メインスレッドだけが塞がれている」= ダイアログブロック**と判定して exit 1 を返す。タイムアウト以外の失敗
-（Pipeline 側の例外など）でも `script recompile_status` は応答するので、ダイアログと判定するのはタイムアウトのときだけに限る。
-また、前のコマンドが終わっていないため始められなかった失敗（`did not start within ... while waiting for another command to finish`）は、
-ダイアログとは断定せず「前のコマンドがまだ終わっていない」と報告する。判別のための `script recompile_status` 自体が
-前のコマンド待ちで失敗した場合も同じ案内にする（exit 1）。実機で、テストのコマンドが出した保存確認ダイアログが開いている間は、
-`editor status` がタイムアウトし、`script recompile_status` はそのコマンドの後ろで待たされて始められなかった。また、取り消された
-テスト実行のコマンドが終わらずに残っている間に前のコマンド待ちの失敗が出て、ダイアログと取り違えた事例も確認した（2026-12-19）。
+**ダイアログブロックの判別**: モーダルダイアログでメインスレッドが塞がれていると、メインスレッドを使うコマンドは
+終了コード 14（`did not complete within its N s timeout`）で失敗し、「未起動」と区別が付かない。CLI の changelog にある
+ダイアログ専用の終了コード 18（`EDITOR_BLOCKED_BY_DIALOG`）は、Unity 6000.3 では返らなかった
+（実測、2026-12-30、Unity 6000.3.25f1 + CLI 1.4.0 + Pipeline 1.2.0）。そのため `check-editor-ready.sh` は、`editor status` が
+タイムアウトしたときに限り、メインスレッド不要の `script recompile_status` を1回だけ試し、**そちらが正常応答するなら
+ダイアログブロック**と判定して exit 1 を返す（18 を受け取った場合は、判別せずにダイアログと扱う）。
 
-`com.unity.pipeline` 0.6 以降には、この状況を 503 busy（`busyReason="blocked_by_dialog"`）で返す
-機能が入っているが（0.7.0-exp.1・0.8.0-exp.1 の `BasePipelineServer.cs` でも該当箇所に実質的な変更は無く、
-挙動も変わらない見込み）、CHANGELOGが明記する通り「recent enough trunk build」が前提であり、
-**Unity 6000.3.14f1 では有効になっていない**（実測: busy応答ではなく単に
-`Pipeline command 'editor_status' timed out after 30000ms` でタイムアウトし、
-`unity status` も `state:"ready"` としか返さない）。上記の判別はこの版でも効く。
-`com.unity.pipeline` 0.9 でもダイアログの追跡は Unity 6000.7 以降でしか働かず、6000.3 では挙動が変わらない
-（実測、2026-10-24、Unity 6000.3.25f1 + 0.9.1-exp.1: `editor status` は busy 応答ではなく
-`Pipeline command 'editor' timed out after 30000ms`（`unity cmd` の終了コード 6）でタイムアウトし、
-`script recompile_status` は応答し続ける）。
-`unity` CLI 1.0 + `com.unity.pipeline` 1.0 でも同じで、ダイアログ中の `editor status` は終了コード 14（タイムアウト。理由は標準エラーに
-`did not complete within its N s timeout`）で失敗し、`script recompile_status` は応答する（実測、2026-11-13、Unity 6000.3.25f1）。
-CLI の changelog にはモーダルダイアログを終了コード 18（`EDITOR_BLOCKED_BY_DIALOG`）で報告するとあるが、Unity 6000.3 では返らなかった。
-スクリプトは 18 を受け取ったら上の判別を待たずにダイアログと扱う（より新しい Unity に備えたもの）。
+ダイアログで止まったコマンドが残っている間は、`script recompile_status` も
+`did not start within ... while waiting for another command to finish` で失敗し、判別できない（実測、2026-12-30）。前のコマンドが
+まだ実行中のときも同じ失敗になるので、スクリプトはダイアログと断定せず「前のコマンドがまだ終わっていない」と報告する（exit 1）。
 
 ### 1. コンパイル状態の確定
 
@@ -96,55 +79,43 @@ CLI の changelog にはモーダルダイアログを終了コード 18（`EDIT
 テスト対象の解決を誤る（存在しないテストが残る、EditMode/PlayModeの判定が実態と異なる等）おそれがある。
 テスト対象の解決に進む前に、必ず `scripts/ensure-compile-clean.sh` を実行してコンパイルを確定させる。
 
+**前のテストが時間切れ（終了コード 2）になった後に流し直すときは、先に「ハング・タイムアウト時の対応」の「流し直す前の取り消し」を行う。**
+残ったテストがコンパイルを止めると、このステップが終了コード 2 になり、実行スクリプトの自動の取り消しまで届かないため。
+
 ```bash
 ${CLAUDE_SKILL_DIR}/scripts/ensure-compile-clean.sh
 ```
 
-このスクリプトは `console clear → editor status でドメインリロード回数（codeLoadCount）の基準値を取得 → script recompile →
-回数が基準値より増えて落ち着くまでの完了待ち → script recompile_status の読み直し（判定）＋ console get（詳細取得）` を順に実行し、
-以下の終了コードを返す（`unity` CLI と `jq` がPATH上にあることが前提）。コンパイルエラーの
-**判定**は `script recompile_status` の `failed`/`compilationFailed` を一次情報とし、`console get` は
-**詳細取得専用**である。そのため詳細が取れなくても（`entries` が空でも、`console get`
-呼び出し自体が失敗しても）判定は覆らず `exit 1` になる。また `script recompile` が
-`status:"failed"` を返した場合は、ポーリングを飛ばして直ちに詳細取得へ進む。`up_to_date`（変更なし）なら、
-エディタ側で別のコンパイルが進んでいないことを `editor status` で1回確かめるだけで完了待ちを省く。
-第1引数でポーリング予算秒数を上書きできる（既定60秒。この予算は基準値を取る前の待ち〔エディタ側の
-コンパイル・リロードがすでに走っている場合だけ〕と完了待ちの両方に個別適用され、さらに完了待ちは
-予算超過時に1回だけ自動リカバリ（下記「自動リカバリ」参照）を試みるため、全体の最大所要時間は
-指定値の3倍強（既定なら最大180秒＋自動リカバリの直接確認分、最大15秒程度）になりうる）。
-複数ファイルにまたがる大きめの修正の直後（レビュー指摘の一括反映など）は
-ドメインリロードが長引く傾向があるため、既定を待たずに第1引数で予算を伸ばしてよい（例:
-`${CLAUDE_SKILL_DIR}/scripts/ensure-compile-clean.sh 120`）。
+このスクリプトは `console clear` → 起動前の状態（ドメインリロード回数 `codeLoadCount` と `script recompile_status` の `id`）の控え →
+`script recompile` → 今回のコンパイルの結果が出るまでの待ち → 判定、を順に実行し、以下の終了コードを返す
+（`unity` CLI と `jq` がPATH上にあることが前提）。コンパイルエラーの**判定**は `script recompile_status` の
+`failed`/`compilationFailed` を一次情報とし、`console get` は**詳細取得専用**である。そのため詳細が取れなくても
+判定は覆らず `exit 1` になる。
+
+第1引数でポーリング予算秒数を上書きできる（既定60秒）。複数ファイルにまたがる大きめの修正の直後（レビュー指摘の
+一括反映など）はドメインリロードが長引く傾向があるため、既定を待たずに伸ばしてよい（例:
+`${CLAUDE_SKILL_DIR}/scripts/ensure-compile-clean.sh 120`）。**60 秒より短くしない**（アセンブリが変わらずリロードの起きない
+コンパイルでは、Pipeline が完了と答えるまで 30 秒ほどかかる。ソースで確認。実機では未確認）。予算は途中の待ちごとに
+個別に適用されるので、全体の最大所要時間は指定値の3倍強になりうる。
 
 | 終了コード | 意味 | 対応 |
 | --- | --- | --- |
-| 0 | コンパイル確定・ドメインリロードも完了・エラー無し | 次のステップ（テスト対象の解決）へ進む |
-| 1 | コンパイルエラーを検出（標準出力に詳細） | テスト対象の解決に進まず、エラー内容をそのまま報告して終了する |
-| 2 | ポーリング予算超過（`unity cmd`呼び出し自体の失敗を含む）、または前のコマンドがまだ終わっていないため内部の呼び出しを始められなかった（標準エラーに出る。そのコマンドがダイアログで止まっている可能性もある） | 「ハング・タイムアウト時の対応」に従う（盲目的に再試行しない） |
+| 0 | コンパイル確定・エラー無し | 次のステップ（テスト対象の解決）へ進む |
+| 1 | コンパイルエラーを検出した、またはパッケージの登録に失敗した（詳細は標準出力。`console get` の応答に内容が無いときは、続けて `script recompile_status` の応答が出る） | テスト対象の解決に進まず、標準出力をそのまま報告して終了する |
+| 2 | 今回のコンパイルの結果が予算内に出ない・エディタが落ち着かない、`unity cmd`呼び出し自体が失敗/タイムアウトした（どちらも自動リカバリを試みても解消しなかった場合を含む）、または前のコマンドがまだ終わっていないため内部の呼び出しを始められなかった（標準エラーに出る。そのコマンドがダイアログで止まっている可能性もある） | 「ハング・タイムアウト時の対応」に従う（盲目的に再試行しない） |
+| 2 | Play Mode の中でコンパイルを断られた（標準エラーに「Play Mode を終えてから」と出る） | ハングではない。Play Mode を勝手に終わらせず、ユーザーに終えてもらってから実行し直す |
+| 2 | 前のテスト実行が残っていて、コンパイルが進まない（標準エラーに「残っているのはテスト実行です」と出る。Play Mode の中で断られた場合と、結果が出ないまま予算が切れた場合の両方で出る） | ハングではない。自分が始めて時間切れになった実行なら、「ハング・タイムアウト時の対応」の「流し直す前の取り消し」を行ってから実行し直す。そうと確かめられなければ、取り消さずに報告する |
 | 3 | `script recompile_status` から `failed`/`compilationFailed` を取り出せず判定不能（`console get` の応答が想定外なだけなら、判定は済んでいるので exit 3 ではなく exit 1 になる） | 標準出力の生JSONを確認して手動判断する |
-| 3 | `unity cmd` がコマンドまたは引数を見つけられなかった、`unity` CLI が 1.0.0 より古い、または `editor status` に `codeLoadCount` が無かった（標準エラーに版のずれの診断が出る） | 再試行しない。標準エラーの案内（CLI を上げる／README の「版番号と対応する com.unity.pipeline」の表で版を揃える）をそのままユーザーに伝える |
-| 4 | `unity` CLI がモーダルダイアログ（終了コード 18）を報告した、または内部の`unity cmd`呼び出し（`console clear`/`script recompile`/`editor status`のいずれか）がタイムアウトしたが、メインスレッド不要の `script recompile_status` は正常応答した（モーダルダイアログによるメインスレッドブロックの可能性が高い。**真のハングではない**） | ユーザーにダイアログを閉じてもらうよう依頼する（エディタの再起動は不要）。`.unity`/`.prefab`ファイルをUnity上で開いた状態のまま外部から変更すると、外部変更確認（Reload/Ignore等）のダイアログが表示されこの状態になることが多い（下記「既知の罠」参照） |
+| 3 | `unity cmd` がコマンドまたは引数を見つけられなかった、`unity` CLI が古く応答の形が違う、Test Framework が無い・古いと答えた、または `editor status` に `codeLoadCount` が無かった（標準エラーに版のずれの診断が出る） | 再試行しない。標準エラーの案内（CLI を上げる／README の「版番号と対応する com.unity.pipeline」の表で版を揃える）をそのままユーザーに伝える |
+| 4 | `unity` CLI がモーダルダイアログ（終了コード 18）を報告した、または内部の`unity cmd`呼び出し（`console clear`/`script recompile`/`editor status`のいずれか）がタイムアウトしたが、メインスレッド不要の `script recompile_status` は正常応答した（モーダルダイアログによるメインスレッドブロックの可能性が高い。**真のハングではない**。タイムアウト以外の失敗はダイアログと判定しない） | ユーザーにダイアログを閉じてもらうよう依頼する（エディタの再起動は不要）。`.unity`/`.prefab`ファイルをUnity上で開いた状態のまま外部から変更すると、外部変更確認（Reload/Ignore等）のダイアログが表示されこの状態になることが多い（下記「既知の罠」参照） |
 
-**注意（実測済み、既知の罠も参照）**: コンパイル完了直後の1〜2秒間、ドメインリロード（アセンブリの
-再読み込み）によりUnity側のPipelineサーバーが一時的にダウンし、`unity cmd` が
-`No Unity Editor instances found with reachable Pipeline servers.` などで失敗することがある。この
-スクリプトは内部でこれを一時的な切断として扱い、`editor status` の `codeLoadCount`（ドメインリロードの
-回数。リロードが終わって ready に戻った時点で1増える）が基準値より増え、`compiling`/`domainReloadInProgress`
-が両方falseになるまで `exit 0` にしない。コンパイルエラーのときはリロードが起きず回数が増えないので、
-回数据え置きのまま落ち着き、`script recompile_status` がエラーを報告した時点で終端とする（前回のエラーの
-結果を拾わないよう、エディタが落ち着いていることを条件にしている）。
-これにより「ドメインリロードが終わりきる前にテスト対象の解決へ進んでしまう」誤りと、「一時的な
-切断1回だけでハング扱いにしてしまう」誤りの両方を防いでいる。
+コンパイル完了直後の1〜2秒間は、ドメインリロードで Pipeline サーバーが一時的に落ちる。スクリプトはこれを一時的な切断として
+待ち、エディタが落ち着いていて（`compiling`/`domainReloadInProgress` が両方false）、かつ `script recompile_status` が前回ではなく
+**今回の**コンパイルの結果を返すまで `exit 0` にしない。
 
-**自動リカバリ**: 上記の想定（一時切断は1〜2秒で解消する）を
-超える長さの切断が実運用で観測されている。そのためこのスクリプトは、完了待ちが予算超過した場合、
-即 `exit 2` にせず (a) `editor status` を直接
-確認し（この確認自体が一時切断に当たって誤判定しないよう、最大15秒は一時切断のみリトライする）、
-(b) 回復が裏取りできた場合に限り同じ完了待ちを新しい予算で1回だけやり直す（盲目的な延長では
-なく、確認できた場合のみの1回限りのリカバリ）。exit 2 に到達した場合は、この
-自動リカバリを試みても解消しなかったことを意味する（＝一時的な切断のリトライでは済まない、真の
-ハングの可能性が高い状態）。呼び出し元（コントローラー／`unity-test-runner`サブエージェント）が
-exit 2を受け取った時点で追加の直接確認を行う必要はない。
+**自動リカバリ**: 完了待ちが予算超過した場合、即 `exit 2` にせず、`editor status` を直接確認して回復が裏取りできたときに限り、
+同じ完了待ちを1回だけやり直す。exit 2 は、それでも解消しなかったことを意味するので、呼び出し元（コントローラー／
+`unity-test-runner`サブエージェント）が追加の直接確認を行う必要はない。
 
 ### 2. テスト対象の解決
 
@@ -166,15 +137,16 @@ exit 2を受け取った時点で追加の直接確認を行う必要はない�
 失敗し、正しいModeでの再試行が必要になる）。
 
 - ユーザーから完全名（`FullName`）が明示された場合でも、そのまま次へ進まず、
-  `unity cmd test list --mode EditMode --timeout 30` と `unity cmd test list --mode PlayMode
-  --timeout 30` の出力から当該 `FullName` に完全一致するレコードを探し、実際の `Mode` を確定する
+  `unity cmd test list --mode EditMode --json --timeout 30` と
+  `unity cmd test list --mode PlayMode --json --timeout 30` の出力から
+  当該 `FullName` に完全一致するレコードを探し、実際の `Mode` を確定する
   - 該当レコードが見つからない場合: 誤字や存在しないテスト名の可能性として報告し、実行しない
   - 呼び出し元が添えたModeと実際のModeが食い違う場合: 黙って実際のModeで上書き実行せず、
     その食い違い（指定Mode／実際のMode）をそのまま報告する。plan文等の記載が古い可能性を示す
     シグナルなので、実行を止めてユーザー/コントローラーに確認を仰ぐ
   - 一致した場合（またはそもそもModeが添えられていなかった場合）: 確定したModeでそのまま次へ進む
-- クラス名・アセンブリ名・自然言語で渡された場合は `unity cmd test list --mode EditMode --timeout 30` と
-  `unity cmd test list --mode PlayMode --timeout 30` の出力（`FullName`/`Mode`/`Assembly`/`Categories`を含むJSON）を
+- クラス名・アセンブリ名・自然言語で渡された場合は `unity cmd test list --mode EditMode --json --timeout 30` と
+  `unity cmd test list --mode PlayMode --json --timeout 30` の出力（`FullName`/`Mode`/`Assembly`/`Categories`を含むJSON）を
   ローカルでgrepし候補を絞り込む。**`Mode`は各テストのJSONに含まれているので推定しない**（旧MCP版の
   「testMode を推定するしかない」制約はここでは存在しない）
   - **クラス名で絞り込む場合、単純な部分一致（`contains`）でgrepしてはならない。** `FullName` は
@@ -232,7 +204,7 @@ exit 2を受け取った時点で追加の直接確認を行う必要はない�
 同一呼び出し内で複数グループが混在してもよい（例: EditModeの単一クラス実行1件 + PlayModeの
 複数クラス横断バッチ1件）。ステップ5で各グループを順に実行する。
 
-### 4. 未保存シーンの確認
+### 4. 未保存シーンと Prefab Mode の確認
 
 テストを実行する前に、Mode（EditMode/PlayMode）に関わらず必ず `scripts/check-dirty-scenes.sh` を実行する。
 
@@ -240,44 +212,55 @@ exit 2を受け取った時点で追加の直接確認を行う必要はない�
 ${CLAUDE_SKILL_DIR}/scripts/check-dirty-scenes.sh
 ```
 
-内部では `unity cmd scene list_open` で開いているシーンを取り、未保存の変更がある（dirty な）シーンが
-あるかを判定する。**dirty なシーンがあっても、保存も破棄もしない**（`editor save_all` を呼ばない）。
+内部では `unity cmd wr.testrunner unsaved_state` で、未保存の変更がある（dirty な）シーンと、開いている Prefab Mode を調べる。
+**どちらがあっても、保存も破棄もせず、Prefab Mode も閉じない**（`editor save_all` を呼ばない）。
 
 | 終了コード | 意味 | 対応 |
 | --- | --- | --- |
-| 0 | 開いているシーンに dirty なものは無い（標準出力は空）。テストを流してよい | 次のステップ（実行）へ進む |
-| 1 | dirty なシーンがある。標準出力に 1 行 1 シーンで path を出す（path が空の Untitled は「(Untitled)」） | **EditMode も PlayMode も、すべてのグループを保留し、テストを 1 件も実行しない。** 最終報告に標準出力の一覧をそのまま貼り、テストを保留したことと、保存も破棄もしていないことを書く（下記「保留したあとの扱い」参照） |
-| 2 | エディタにつながらない・タイムアウト・モーダルダイアログ（ダイアログなら標準エラーに「ダイアログ」と出す）、または前のコマンドがまだ終わっていないため scene list_open を始められなかった。標準出力は生の応答 | テストは実行しない。ダイアログならユーザーに閉じてもらう。前のコマンド待ちなら、標準エラーの案内どおりダイアログの有無を確かめてもらう。それ以外は「ハング・タイムアウト時の対応」に従う |
-| 3 | 版の組み合わせのずれ（コマンドが見つからない、unity CLI が古い）、または応答の形が想定外（空・JSON でない・レコードが 0 件・isDirty が真偽値でないレコードがある）。標準出力は生の応答 | テストは実行しない。再試行しない。版ずれなら標準エラーの案内をそのまま伝える。形が想定外なら標準出力の生の応答を報告する |
+| 0 | dirty なシーンも、開いている Prefab Mode も無い（標準出力は空）。テストを流してよい | 次のステップ（実行）へ進む |
+| 1 | dirty なシーンか、開いている Prefab Mode がある。標準出力に 1 行 1 件で、シーンは path（path が空の Untitled は「(Untitled)」）、Prefab Mode は「<path>（Prefab Mode）」を出す | **EditMode も PlayMode も、すべてのグループを保留し、テストを 1 件も実行しない。** 最終報告に標準出力の一覧をそのまま貼り、テストを保留したことと、保存も破棄もしていないことを書く（下記「保留したあとの扱い」参照） |
+| 2 | エディタにつながらない・タイムアウト・モーダルダイアログ（ダイアログなら標準エラーに「ダイアログ」と出す）、または前のコマンドがまだ終わっていないため unsaved_state を始められなかった。標準出力は生の応答 | テストは実行しない。ダイアログならユーザーに閉じてもらう。前のコマンド待ちなら、標準エラーの案内どおりダイアログの有無を確かめてもらう。それ以外は「ハング・タイムアウト時の対応」に従う |
+| 3 | 版の組み合わせのずれ（コマンドが見つからない、unity CLI が古い、UPM パッケージが古い・未導入、Test Framework が無い・古い）、または応答の形が想定外（空・JSON でない・`scenes` か `prefabStage` が決まった形でない）。標準出力は生の応答 | テストは実行しない。再試行しない。版ずれなら標準エラーの案内をそのまま伝える。形が想定外なら標準出力の生の応答を報告する |
 
 EditMode も対象にするのは、Test Framework が EditMode でも PlayMode でも、テストの前に dirty なシーンの
 保存確認ダイアログ（「Scene(s) Have Been Modified」）を出すため（Test Framework 1.6.0 のソースと実機で確認、2026-12-19）。
-このダイアログのボタンは、どれを押しても今回守りたいものを損なうか、テストを止める。
+Prefab Mode を未変更でも対象にするのは、Test Framework が実行のたびに Prefab Mode を閉じ（実機で確認、2026-12-30）、実行後に
+prefab のファイルを元の内容に戻す（ソースで確認）ため。
+
+保存確認ダイアログのボタンは、どれを押しても今回守りたいものを損なうか、テストを止める。
 
 | ボタン | 結果 |
 | --- | --- |
 | Save | シーンが保存される。実行時に計算された値（レイアウトの計算結果等）がシーンや入れ子の prefab の上書き値として混ざることがある（利用プロジェクトで、保存によって大量の差分が混入した事例を確認した） |
 | Don't Save | Test Framework が保存済みのシーンをディスクから読み直し、Untitled のシーンも作り直すので、編集中の変更が失われる（破棄） |
-| Cancel | テストが取り消される。シーンは dirty のまま残る。実行スクリプトは結果を受け取れず、終了コード 2 で終わる（EditMode のバッチ実行では、タイムアウトまで待って終わることを実機で確認した） |
+| Cancel | テストが取り消される。シーンは dirty のまま残る。実行スクリプトは結果を受け取れず、終了コード 2 で終わる |
 
-dirty なシーンはユーザーが編集中の作業である可能性が高く、黙って保存も破棄もしてよいものではない。
-そのため、ダイアログが出る前にここで止める。
+dirty なシーンや開いている Prefab Mode はユーザーが編集中の作業である可能性が高く、黙って保存も破棄もしてよいものではない。
+そのため、ダイアログが出る前にここで止める。このステップのあとに dirty になった場合も、実行スクリプトの起動が断られ、
+テストを 1 件も実行せずに終了コード 1 で終わる（ステップ5の表）。
 
-**保留したあとの扱い**: 保存するか破棄するかをユーザーに確かめる。保存・破棄の操作は、ユーザーが Unity
-エディタで行うのを基本とする。ユーザーが保存を明示した場合に限り `unity cmd editor save_all --timeout 30` を
-呼んでよいが、その際は「保存すると実行時に計算された値が混ざることがある」と一言添える。シーンが片付いたら、
-ステップ0から流し直す（原因を取り除いたあとの実行なので、盲目的な再試行には当たらない）。
+**保留したあとの扱い**: 未保存の変更を保存するか破棄するかをユーザーに確かめ、Prefab Mode は未変更でも閉じてもらう。
+保存・破棄の操作は、ユーザーが Unity エディタで行うのを基本とする。ユーザーがシーンの保存を明示した場合に限り
+`unity cmd editor save_all --timeout 30` を呼んでよいが、その際は「保存すると実行時に計算された値が混ざることがある」と
+一言添える。片付いたら、ステップ0から流し直す（原因を取り除いたあとの実行なので、盲目的な再試行には当たらない）。
 
-**それでも保存確認ダイアログが出た場合**（このステップのあとにシーンが dirty になった等）: ユーザーには
-**Cancel** で閉じてもらう（Save と Don't Save は押さない）。Cancel のあと、実行スクリプトは終了コード 2 を返す
-（EditMode のバッチ実行ではタイムアウトまで待つ）。前のコマンドが終わるまで、続けて呼んだ `unity cmd` が「前のコマンドがまだ終わっていない」で失敗することがある。
+**それでも保存確認ダイアログが出た場合**: ユーザーには **Cancel** で閉じてもらう（Save と Don't Save は押さない）。
 
 ### 5. 実行
 
 ステップ4の `check-dirty-scenes.sh` が終了コード 0 以外を返した場合は、このステップに進まない。
-ステップ3の分類と `Mode` によって実行方法が異なる。**いずれの方法でも、標準出力を一時ファイルへ
+ステップ3の分類と `Mode` によって使うスクリプトが異なる。**いずれの方法でも、標準出力を一時ファイルへ
 保存する（`OUT="$(mktemp -t unity-test)"` を用意し `> "$OUT"` でリダイレクトする）。ステップ6では
 この `$OUT` をそのまま使い、テストをここで再実行しない。**
+
+6 本の実行スクリプトの流れは共通で、残っているテスト実行の取り消し → 非同期の起動 → 起動した実行の id を照合しながらの
+完了待ち、までを 1 コマンドで行う。
+
+- **前のテスト実行が残っていれば、取り消してから始める**（最大 15 秒待つ）。同じエディタで別の端末・セッションが
+  流しているテストも取り消されるので、1 つのエディタで並行して流さない。Test Runner ウィンドウから始めた実行は取り消せず、
+  15 秒待っても終わらなければ終了コード 2 になる。ドメインリロードなどの一時的な切断で、残っているかどうかを確かめられない間は、
+  読めるまで待つ（自前・本体の実行のそれぞれについて最大 15 秒）
+- 直前の実行の後片付けが残っているだけなら、標準エラーに「後片付けを待っています」と出る。異常ではない
 
 **単一テスト・クラス一括・複数クラス横断の場合（大半の依頼はこれ）**: ステップ2で `test list` から
 絞り込んだ `FullName` の一覧をカンマ区切りにしてバッチスクリプトに渡す（1件でもよい）。バッチ
@@ -285,42 +268,23 @@ dirty なシーンはユーザーが編集中の作業である可能性が高�
 
 ```
 OUT="$(mktemp -t unity-test)"
-# EditMode（直接 unity cmd wr.testrunner run_tests_batch_editmode を呼ばない — 「禁止事項」参照）
-${CLAUDE_SKILL_DIR}/scripts/run-tests-batch-editmode.sh <カンマ区切りFullName> [timeout] > "$OUT"
-# PlayMode（直接 unity cmd wr.testrunner run_tests_batch_playmode を呼ばない — 「禁止事項」参照）
+# EditMode
+${CLAUDE_SKILL_DIR}/scripts/run-tests-batch-editmode.sh <カンマ区切りFullName> [timeout] [ポーリング予算秒数] > "$OUT"
+# PlayMode
 ${CLAUDE_SKILL_DIR}/scripts/run-tests-batch-playmode.sh <カンマ区切りFullName> [timeout] [ポーリング予算秒数] > "$OUT"
 ```
 
-EditMode のバッチは同期応答で、結果JSONを標準出力に返す。PlayMode のバッチは非同期実行から
-`wr.testrunner batch_test_status` の完了確認までを1コマンドにまとめ、最終結果JSONを返す。結果の形はどちらも同じ
-（ステップ6参照）。どちらもテスト起動直後の
-ドメインリロードによる一時的なPipeline切断（「既知の罠」参照）を有限予算のリトライで吸収する。
-
-どちらのバッチスクリプトも、括弧を含む名前（引数付きケースの `FullName`）を受け取ると、実行せずに
-終了コード 1 で終わる。ステップ2に戻り、メソッドの `FullName` に置き換えて（重複を除いて）渡し直す。
-
 **単一アセンブリ全体の場合**（ステップ2で、名前を部分文字列として含む別アセンブリが無いと確認したとき
-のみ）: `--filter-type assembly` で実行する。直接 `unity cmd test run` を呼んではならない（「禁止事項」参照）。
+のみ）: `--filter-type` に当たる第2引数を `assembly` にして実行する。`testName` は使わない（部分一致で
+別クラス・別メソッドを巻き込む。「既知の罠」参照）。
 
 ```
 OUT="$(mktemp -t unity-test)"
 # EditMode
-${CLAUDE_SKILL_DIR}/scripts/run-editmode-test.sh <アセンブリ名> assembly [timeout] > "$OUT"
+${CLAUDE_SKILL_DIR}/scripts/run-editmode-test.sh <アセンブリ名> assembly [timeout] [ポーリング予算秒数] > "$OUT"
 # PlayMode
 ${CLAUDE_SKILL_DIR}/scripts/run-playmode-test.sh <アセンブリ名> assembly [timeout] [ポーリング予算秒数] > "$OUT"
 ```
-
-`run-editmode-test.sh` / `run-playmode-test.sh` はどちらも `test run --async-tests` の実行から `test status` の
-完了確認・結果の簡易整合性チェックまでを1コマンドにまとめる（詳細は同スクリプトのヘッダコメント参照）。
-unity CLI 1.0 の同期 `test run` は summary の無い結果しか返さないため、EditMode も非同期で起動する。
-標準出力の最終結果JSON（`test status`由来。形はステップ6参照）をステップ6の結果確認に使う。
-
-| 終了コード | 意味 | 対応 |
-| --- | --- | --- |
-| 0 | 結果確定（PASS/FAIL は問わない） | ステップ6へ |
-| 1 | 指定した filter に一致するテストが無い。実行していない（標準出力は空） | 推測で名前を直して再実行しない。一致しなかったことをそのまま報告し、ステップ2の `test list` で名前を確かめる |
-| 2 | ハング・タイムアウト、Unity 側で受理されなかった、結果を持たない終端状態（error / cancelled 等）、またはモーダルダイアログ（標準エラーに「ダイアログ」と出る） | 「ハング・タイムアウト時の対応」に従う。ダイアログならダイアログを閉じてもらう |
-| 3 | 版の組み合わせのずれ、または結果が信用できない（前回の結果と同一＝stale の疑い、testName の手がかりが結果に無い、summary を取り出せない） | 再試行しない。版ずれなら標準エラーの案内をそのまま伝える。stale の疑いなら標準出力の JSON を確認して報告する |
 
 **除く名前・カテゴリで絞り込む場合**: アセンブリ・含めるカテゴリ・除くカテゴリ・除く名前を組み合わせて、
 1 回の呼び出しで実行する。名前・カテゴリ・アセンブリはすべて完全一致で照合され、名前の先頭が同じ別クラス・
@@ -328,9 +292,9 @@ unity CLI 1.0 の同期 `test run` は summary の無い結果しか返さない
 
 ```
 OUT="$(mktemp -t unity-test)"
-# EditMode（直接 unity cmd wr.testrunner run_tests_filtered_editmode を呼ばない — 「禁止事項」参照）
-${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-editmode.sh [--assembly <アセンブリ名>] [--exclude <カンマ区切りFullName>] [--include-category <カンマ区切り>] [--exclude-category <カンマ区切り>] [--timeout <秒>] > "$OUT"
-# PlayMode（直接 unity cmd wr.testrunner run_tests_filtered_playmode を呼ばない — 「禁止事項」参照）
+# EditMode
+${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-editmode.sh [--assembly <アセンブリ名>] [--exclude <カンマ区切りFullName>] [--include-category <カンマ区切り>] [--exclude-category <カンマ区切り>] [--timeout <秒>] [--poll-budget <秒>] > "$OUT"
+# PlayMode（引数は同じ）
 ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセンブリ名>] [--exclude <カンマ区切りFullName>] [--include-category <カンマ区切り>] [--exclude-category <カンマ区切り>] [--timeout <秒>] [--poll-budget <秒>] > "$OUT"
 ```
 
@@ -341,32 +305,38 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
 | `--include-category` | 含めるカテゴリ。いずれかに当たれば含める（大文字小文字を区別する）。クラスに付けたカテゴリは配下のメソッドにも効く |
 | `--exclude-category` | 除くカテゴリ。いずれかに当たれば除く（大文字小文字を区別する） |
 
-`--timeout` の既定は 300 秒（アセンブリ規模の実行に合わせている）。PlayMode の `--poll-budget`（既定90秒）は、
-アセンブリ規模なら実行時間に合わせて伸ばす。
-
 例: 「`Foo.Tests` から `Slow` カテゴリと `Ns.BarTest` を除く」は
 `--assembly Foo.Tests --exclude-category Slow --exclude Ns.BarTest`。「`Slow` カテゴリのうち `Ns.SlowA` だけ流す」は
 `--include-category Slow --exclude Ns.SlowB,Ns.SlowC`。アセンブリの全件を流すだけなら、このスクリプトではなく
 上の `assembly` 指定を使う。
 
+**秒数の指定**（どれも正の整数）:
+
+| スクリプト | `timeout` の既定 | ポーリング予算の既定 |
+| --- | --- | --- |
+| EditMode のアセンブリ・バッチ | 120 | `timeout` と同じ |
+| PlayMode のアセンブリ・バッチ | 120 | 90 |
+| EditMode の絞り込み | 300 | `timeout` と同じ |
+| PlayMode の絞り込み | 300 | 90 |
+
+- `timeout` の目安は、単一〜少数テストなら `120`、アセンブリ全体なら `300`（`test list` 等の照会系は `30`）。EditMode のバッチと
+  絞り込みでは、テストの実行を打ち切る秒数にもなる
+- PlayMode の結果を待つ長さはポーリング予算で決まる。アセンブリ規模なら実行時間に合わせて伸ばす
+
+**終了コード**（6 本共通。違いは表の中に書く）:
+
 | 終了コード | 意味 | 対応 |
 | --- | --- | --- |
-| 0 | 結果確定（PASS/FAIL は問わない）。0 件だった場合も 0（標準エラーに「0 件でした」と出る） | ステップ6へ。0 件なら、含める条件と除く条件の組み合わせで何も残らなかったことをそのまま報告する |
-| 1 | 実行していない。絞り込み条件が無い、除く名前に引数付きケースの `FullName`（括弧を含む名前）がある、または指定した名前（アセンブリ・除く名前・カテゴリ）が `test list` に見つからない（標準エラーに列挙される） | 推測で名前を直して再実行しない。見つからない名前をそのまま報告し、正しい名前を確認する（引数付きケースはメソッドの `FullName` に置き換えてよい） |
-| 2 | 使い方の誤り（未知の引数・値の欠落）、ハング・タイムアウト、Unity 側で受理されなかった、結果を持たない終端状態（error / cancelled）、またはモーダルダイアログ | 使い方の誤りなら引数を直す。それ以外は「ハング・タイムアウト時の対応」に従う |
-| 3 | 版の組み合わせのずれ（コマンドまたは引数が見つからない、`unity` CLI が古い、UPM パッケージが旧版で応答のキーが PascalCase、PlayMode の起動応答に `requestId` が無い）、`test list` の応答が想定外の形、または PlayMode の結果が別の実行のもの（完了ステータスの `requestId` が起動応答と一致しない） | 再試行しない。版ずれなら README の表で版を揃えるよう伝える。stale の疑いなら標準出力の JSON を確認して報告する |
-
-- `run-editmode-test.sh` / `run-playmode-test.sh` の第2引数に `testName` を使わない（部分一致で
-  別クラス・別メソッドを巻き込む。「既知の罠」参照）
-- `--timeout` の目安: EditMode の単一〜少数テストは `120`、アセンブリ全体の実行は `300` を起点に
-  する（`test list` 等の照会系は `30`）。PlayMode のスクリプトの `timeout` 引数も同様の目安、
-  ポーリング予算秒数（既定90）は対象規模に応じて調整してよい
-
-いずれの実行スクリプトも、標準エラーに版のずれの診断を出して終了コード 3 で終わった場合は、
-プラグイン・UPMパッケージ・`com.unity.pipeline`・`unity` CLI の版の組み合わせが揃っていないことを示す
-（コマンドまたは引数が見つからない、CLI が古い、UPM パッケージが古い、のどれかを診断が名指しする）。
-再試行せず、診断の案内（README の「版番号と対応する com.unity.pipeline」の表で版を揃える、CLI を上げる等）を
-そのままユーザーに伝える。
+| 0 | 結果確定（PASS/FAIL は問わない）。バッチと絞り込みは、実行されたテストが 0 件だった場合も、バッチは指定した名前の一部が結果に見つからない場合も 0（標準エラーに出る） | ステップ6へ。0 件や見つからない名前があれば、標準エラーの内容もそのまま報告する |
+| 1 | 実行していない（標準出力は空）: 未保存の変更があるシーン、または開いている Prefab Mode がある | 残りのグループは流さない。標準エラーの内容（対象のシーン・prefab が出る）をそのまま貼り、保存も破棄もしていないことを書く。先に終わったグループの結果は、ステップ6のとおり報告する。その後はステップ4の「保留したあとの扱い」に従う |
+| 1 | 実行していない（標準出力は空）: アセンブリ指定で、filter に一致するテストが無い | 推測で名前を直して再実行しない。一致しなかったことをそのまま報告し、ステップ2の `test list` で名前を確かめる |
+| 1 | 実行していない（標準出力は空）: バッチの名前、または絞り込みの除く名前に、引数付きケースの `FullName`（括弧を含む名前）がある | ステップ2に戻り、メソッドの `FullName` に置き換えて（重複を除いて）渡し直す |
+| 1 | 実行していない（標準出力は空）: 絞り込み条件が無い、または絞り込みで指定した名前（アセンブリ・除く名前・カテゴリ）が `test list` に見つからない（標準エラーに列挙される） | 推測で名前を直して再実行しない。見つからない名前をそのまま報告し、正しい名前を確認する |
+| 2 | 使い方の誤り（引数の不足、未知の引数、値の欠落、秒数が正の整数でない、`filter-type` などの値の誤り）。実行していない | 引数を直す |
+| 2 | ハング・タイムアウト（ポーリング予算超過、`unity cmd`呼び出し自体の失敗、起動が時間内に終わらない）、前のテスト実行を止められなかった、またはモーダルダイアログ。アセンブリ指定では、起動がエディタに届かなかった場合（実行していない）と、起動の応答を失いテストが実行されたかどうかを確定できない場合も含む | 「ハング・タイムアウト時の対応」に従う。標準エラーに「実行されている可能性があります」「確定できません」と出ていれば、実行していないと報告しない |
+| 2 | 結果を持たない終端状態（error / cancelled。実行のタイムアウト・別のテスト実行の割り込みを含む）、またはバッチ・絞り込みが Unity 側で受理されなかった（どちらも理由は標準エラーに出る） | 理由をそのまま報告する。割り込みなら、割り込んだ実行が終わってから流し直してよい |
+| 3 | 版の組み合わせのずれ（コマンドまたは引数が見つからない、`unity` CLI・`com.unity.pipeline`・UPM パッケージが古い、Test Framework が無い・古い。標準エラーに診断が出る） | 再試行しない。診断の案内（README の「版番号と対応する com.unity.pipeline」の表で版を揃える、CLI を上げる等）をそのままユーザーに伝える |
+| 3 | 別の実行の結果を読んでいる（id が違う・無い）、または応答（絞り込みでは `test list` を含む）が想定外の形 | 再試行しない。標準出力の JSON と標準エラーをそのまま報告する。標準出力を今回の結果として扱わない |
 
 **複数グループがある場合の失敗時の扱い**: テストのPass/Failは通常の結果として扱い、他のグループの
 実行を止めない。`unity cmd` 呼び出し自体のハング・タイムアウトは「ハング・タイムアウト時の対応」に
@@ -382,8 +352,8 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
 
 - どのスクリプトの出力も同じ camelCase の形: `status`・`duration`・
   `summary.total/passed/failed/skipped/inconclusive`・`results[].fullName/status/duration/message/stackTrace`
-  （`com.unity.pipeline` 1.0 の `test status` と同じ形。自前コマンドの出力には `success`・`mode`・`filterApplied`・
-  `requestId`・`message` も加わる。実地検証済み、2026-11-13）
+  （実地検証済み、2026-12-30）。バッチと絞り込みの出力には `requestId`・`mode`・`filterApplied`・`frameworkActive`、
+  アセンブリ指定の出力には `id`・`summary.selected` も加わる
 - 各スクリプトが完了確認まで済ませてから結果を返すため、追加のポーリングは不要
 
 報告文は自分で組み立てず、`scripts/summarize-test-result.sh` に生成させる。ステップ5で保存した
@@ -428,31 +398,48 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
 保存確認（「Scene(s) Have Been Modified」）なら、**Cancel** で閉じてもらう（Save は値の混入、Don't Save は破棄になる。
 ステップ4参照）。
 
-**`ensure-compile-clean.sh` 等のスクリプトが `exit 2` を報告してきた場合はこの節と扱いが異なる**:
-これらのスクリプトは内部で既に「直接確認→回復していれば1回だけ自動リカバリ」を試みた上で `exit 2`
-を返している（各スクリプトの「自動リカバリ」記載を参照）。そのため呼び出し元（コントローラー／
-`unity-test-runner`サブエージェント）が追加で `editor status` を直接確認したり、確認なしに再実行
-したりする必要はない。真のハングとしてそのままユーザーに報告してよい。
+**`ensure-compile-clean.sh` の `exit 2` は、呼び出し元で追加の確認をしない**: スクリプトが内部で既に「直接確認→回復していれば
+1回だけ自動リカバリ」を試みているので、`editor status` を直接確認し直したり、確認なしに再実行したりせず、そのまま
+ユーザーに報告してよい。ただし、次の 2 つはハングではない。
 
-**`exit 4` はこの節の対象外（真のハングではない）**: `ensure-compile-clean.sh` は `unity` CLI がモーダルダイアログ
-（終了コード 18）を報告したとき、または `editor status` がタイムアウトした際にメインスレッド不要の `script recompile_status`
-で生死判定を行って応答があったとき、「Pipelineサーバーは生きていてメインスレッドだけがダイアログで塞がれている」と
-確定させたうえで `exit 4` を返す（ステップ0の「ダイアログブロックの判別」と同じ仕組み）。テスト実行スクリプトは
+- 標準エラーに「Play Mode を終えてから」と出ている: ユーザーに Play Mode を終えてもらってから実行し直す
+- 標準エラーに「残っているのはテスト実行です」と出ている: 下の「流し直す前の取り消し」に従う
+
+**`exit 4` はこの節の対象外（真のハングではない）**: `ensure-compile-clean.sh` は、メインスレッドだけがダイアログで塞がれていると
+判定したときに `exit 4` を返す（ステップ0の「ダイアログブロックの判別」と同じ仕組み）。テスト実行スクリプトは
 同じ状況を終了コード 2 で、標準エラーに「ダイアログ」と出して報告する。この場合は `test cancel`
 の要否判断や接続確認は不要で、単に「ダイアログを閉じてください」とユーザーに依頼し、閉じてもらった
 ことを確認してから通常どおり再実行してよい（原因解消後の再実行なので「盲目的な再試行」には
 当たらない）。
 
-- **`test cancel` を打つ条件**: タイムアウトは即「接続喪失」ではない。多くはUnity側のモーダルダイアログ
-  （シーン保存確認・コンパイルエラー・Import等）がメインスレッドをブロックしているだけで、この場合
-  `test cancel` ではなくダイアログ解消が必要。順序は次の通り: (1) まずユーザーにダイアログの有無を確認依頼
-  する（最優先）→ (2) ダイアログが無いとの回答なら、`test status` 等の軽い照会を1回だけ試す →
-  (3) その照会すら応答しない（接続そのものが失われたと疑われる）場合に限り `unity cmd test cancel` を
-  **1回だけ**試みる。それ以上粘らない
+- **時間切れの報告には、実行の id を必ず書く**: スクリプトがポーリング予算を使い切ると、標準エラーに「追っていた実行: 自前コマンド、
+  request-id …」または「追っていた実行: 本体の test run、id …」と出る。この行をそのまま報告に貼る。コントローラーがサブエージェントに
+  流し直しを頼むときは、この行をディスパッチ文に入れて渡す（別のサブエージェントは、渡されなければ残った実行を自分たちのものと確かめられない）
+- **時間切れになったときの確認**: 時間切れになっても、Unity 側のテストは続いていることがある。流し直さないなら、手で取り消さなくてよい
+  （次に実行スクリプトを呼べば自動で取り消される）。確認の順序は次の通り: (1) まずユーザーにダイアログの有無を確認依頼する（最優先。
+  シーン保存確認・コンパイルエラー・Import等のダイアログなら、取り消しではなくダイアログの解消が必要）→ (2) ダイアログが
+  無いとの回答なら、下の表の照会を1回だけ試す。見るのは応答の有無だけで、中身をテスト結果として報告しない。`running` なら、
+  実行がまだ続いていると報告する → (3) その照会すら応答しない（接続そのものが失われたと疑われる）場合に限り、下の表の
+  取り消しを**1回だけ**試みる。それ以上粘らない
 
-  **バッチコマンド（`wr.testrunner run_tests_batch_playmode` / `wr.testrunner run_tests_filtered_playmode`）実行中のハングには `test cancel` ではなく
-  `wr.testrunner batch_cancel_tests` を使う**。パッケージ本体の`test cancel`はバッチ実行の内部状態を追跡して
-  いないため、バッチ実行を止められない。
+  | 時間切れになった実行 | 照会 | 取り消し |
+  | --- | --- | --- |
+  | アセンブリ指定 | `unity cmd test status --json --timeout 30` | `unity cmd test cancel --timeout 30` |
+  | バッチ・絞り込み（EditMode・PlayMode とも） | `unity cmd wr.testrunner batch_test_status --json --timeout 30` | `unity cmd wr.testrunner batch_cancel_tests --timeout 30` |
+
+  2 つの行は別々の実行を扱う。もう一方の照会・取り消しは効かない
+- **流し直す前の取り消し**: 時間切れになった後に流し直すときは、原因（ダイアログなど）が無くなったことを確かめたうえで、
+  **コンパイル状態の確定（ステップ1）より前に**次を行う。残ったテストが Play Mode やリロードの待ちを続けていると、ステップ1 が
+  先に止まるため
+  1. `unity cmd wr.testrunner batch_test_status --json --timeout 30` の `frameworkActive` を読む（アセンブリ指定の実行でも、読むのは
+     このコマンド）。`false` ならテストは残っていないので、id を照合せずにステップ0 から流し直す。`true` のときだけ次へ進む
+  2. **取り消してよいのは、自分が始めた実行だけ。** 上の表の照会を 1 回行い、応答の `requestId`（アセンブリ指定では `id`）が、
+     時間切れになったスクリプトの「追っていた実行」の id と同じことを確かめる。コントローラーから渡された id も、自分が始めた実行の id として
+     照合に使ってよい。違う・分からないときは、ほかの利用者のテストかもしれないので、取り消さずに報告する
+  3. 上の表の取り消しを **1 回だけ**送る
+  4. 1 のコマンドを 1 秒おきに読み、`frameworkActive` が `false` になるのを待つ（最大 15 秒）。PlayMode を抜けるときのリロードで
+     一時的に読めないことがあるので、読めない間も待つ
+  5. `false` になったら、ステップ0 から流し直す。15 秒たっても `false` にならなければ、取り消しを繰り返さず、そのことを報告する
 - **原因解消後の実行は「再試行」ではない**: ユーザーがモーダルを閉じた、コンパイルエラーを直した等、
   タイムアウトの原因が取り除かれたと確認できた後に同じテストを実行し直すのは、禁止対象の「再試行を
   繰り返す」には当たらない。原因が消えたことを確認したうえで通常どおり実行してよい。この再実行では
@@ -466,7 +453,8 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
   接続済みエディタ個別のコンパイル状況（`compiling`/`domainReloadInProgress`等）を確認したい
   場合は `unity cmd editor status --timeout 30` を使う
 - `--filter-type` に指定できる値は `testName` / `assembly` / `category` の3つのみ。`FullName` や
-  `class` といった文字列は**存在せずエラーになる**（`FullName` は実地検証済み: `Invalid filterType 'FullName'`）
+  `class` といった文字列は**存在せずエラーになる**（実地検証済み、2026-12-30:
+  `--filter-type expects TestFilterType, but got 'class'. Valid values: TestName, Assembly, Category.`）
 - **`--filter-type testName` と `assembly` は、大文字小文字を区別しない部分一致で照合される**
   （`com.unity.pipeline` 0.8.0-exp.1 のソースと実測で確認、2026-10-15。`testName` は各テストの
   `FullName`、`assembly` はアセンブリ名に対して部分文字列を含むかを見る）。そのため、クラスの完全名
@@ -477,8 +465,8 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
   （`Filter.testNames` 配列に完全一致名を直接詰める専用コマンド。実測で完全一致を確認済み）に
   スクリプト経由で渡して行う
 - `--filter-type testName` に**カンマ区切りで複数の完全名を渡すと、どのテストにも一致しない**（部分一致の照合で
-  カンマを含む `FullName` が存在しないため。0.10 以前は `success:true` のまま 0 件で静かに空振りした。
-  1.0 では「一致 0 件」として扱われる）。複数の完全名の集合はバッチスクリプトで実行する
+  カンマを含む `FullName` が存在しないため。「一致 0 件」として起動が断られる。実地検証済み、2026-12-30）。
+  複数の完全名の集合はバッチスクリプトで実行する
 - 引数付きのケース（`[TestCase]` 等）の `FullName` は、NUnit が引数をカンマ区切りで名前に入れる
   （`Ns.Class.Method(First,2)`）。バッチ実行の一覧もカンマ区切りなので、ケースの `FullName` を渡すと
   名前の途中で割れ、どのテストにも一致しない断片になる。EditMode ではエラーにならず、そのケースだけが
@@ -497,52 +485,34 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
   別アセンブリを巻き込まない）。除く名前はクラス・メソッド・名前空間の `FullName` の完全一致で、そのノードの
   配下がすべて除かれる。スクリプトは実行前に `test list` で名前の実在を確かめるが、そのとき除く名前は
   「`FullName` と完全一致するか、名前の直後が `.` か `(` で続くテストがある」ものを実在とみなす
-- コンパイル完了直後・PlayMode突入直後のドメインリロード中（通常1〜2秒）、`unity cmd` が
-  `No Unity Editor instances found with reachable Pipeline servers.` で失敗することがある
-  （実地検証済み、2026-08-21）。これは**エディタが未起動という意味ではない**——ドメインリロードで
-  Pipelineサーバーが一時的に落ちているだけで、リロード完了とともに自動的に復帰する。
-  `ensure-compile-clean.sh`/`run-playmode-test.sh`/`run-tests-batch-playmode.sh`/
-  `run-editmode-test.sh`/`run-tests-batch-editmode.sh`/`run-tests-filtered-editmode.sh`/
-  `run-tests-filtered-playmode.sh`/`check-editor-ready.sh`/`check-dirty-scenes.sh` は内部でこれを
-  一時的失敗として扱いポーリング・リトライを続ける（`scripts/_lib.sh` の
-  `is_transient_failure`）ため、スキル利用者が意識する必要は通常ない。テスト起動
-  呼び出し自体（`test run`/`wr.testrunner run_tests_batch_editmode`/`wr.testrunner run_tests_batch_playmode`）がこの瞬断に
-  当たるケースも、上記スクリプト経由であれば `run_unity_cmd_resilient`（有限予算の単発リトライ）
-  で自動的に吸収される。ただし、これらのスクリプトを介さず `unity cmd` を直接叩いた
-  際にこのメッセージに遭遇した場合は、「未接続」と即断せず数秒待って再試行すること
-- `unity` CLI 1.0 では、同じ瞬断が終了コード 6 の `the Editor closed the connection without answering`
-  （または `... before the command finished`）と、終了コード 12 の `No Pipeline instance found for project: ...`
-  （`EDITOR_NOT_RUNNING`）で現れる（実地検証済み、2026-11-13）。終了コード 12 は、エディタは見つかったがサーバーに届かない
-  `PIPELINE_UNREACHABLE`（`Found a running Unity Editor ... but its Pipeline server isn't reachable`）でも現れ、再コンパイル後の
-  リロード中に `EDITOR_NOT_RUNNING` に続いて出ることがある（利用プロジェクトでの実測、2026-11-13）。どれも未起動という意味ではなく、上記スクリプトは
-  一時的失敗としてリトライする（終了コード 12 でもこれら以外のコードはリトライしない）。CLI 1.0 の changelog にある busy（終了コード 17、`EDITOR_BUSY`）も一時的失敗として扱う（未実測）
-- `com.unity.pipeline` 0.9 では、同じ瞬断が別の文言で現れることがある（実地検証済み、2026-10-24）。
-  `UNITY_PROJECT_PATH` で接続先を固定していると、再コンパイル中に
-  `No Pipeline instance found for project: <パス>. Make sure Unity Editor is running ...` で失敗する
-  （「Unity Editor を起動せよ」と読めるが、**未起動という意味ではない**）。`com.unity.pipeline` 自体の版を差し替えた直後は
-  `Network error: An error occurred while sending the request.` で接続そのものが失敗する。また 0.9 では、
-  実行待ちのコマンドが上限を超えると HTTP 429（`Too Many Queued Commands`）が返る。上記スクリプトはどれも一時的失敗として
-  リトライする。`unity cmd` を直接叩いてこれらに遭遇した場合も、「未起動」と即断せず数秒待って再試行すること
-- `com.unity.pipeline` 0.6.0-exp.1 以降は、同種の「今は実行できない」状態をサーバーが HTTP 503 と
-  構造化エンベロープ（`error="Server Busy"` / `status="busy"` / `retryable=true` / `busyReason`）で
-  返すことがある。`busyReason` は `"settling"`（エディタ起動直後の
-  インポート・コンパイル中）と `"blocked_by_dialog"`（モーダルダイアログがメインスレッドを塞いでいる）。
-  上記スクリプトは `is_transient_failure` でこれも一時的失敗として扱いリトライする。
-  ただし **`blocked_by_dialog` の検出は「recent enough trunk build」が前提で、
-  Unity 6000.3.14f1 では有効になっていない**（実測、2026-09-06）。この版でダイアログが開いていると、
-  busy応答ではなくメインスレッド必須コマンドが単にタイムアウトする
-  （`Pipeline command 'X' timed out after Nms`）一方、メインスレッド不要のコマンドは正常応答する。
-  この非対称性がダイアログブロックの実用的な判別方法であり、`check-editor-ready.sh` に実装済み
-  （ステップ0の「ダイアログブロックの判別」参照）。
-  なお `busyReason="settling"`（起動直後）の方は版に関わらず有効なので、busy検出自体は無駄ではない
-- `unity` CLI 1.0 の `--json` は結果だけを出す（`success`/`command`/`data`/`target` のエンベロープは無い。
-  実地検証済み、2026-11-13）。`script recompile_status` / `test status` / `editor status` などはトップレベルに
-  `.status` が直接ある。配列を返すコマンド（`test list`）は 1 行 1 オブジェクトで出る。エンベロープの形
-  （`{success:false, data:null, errors:[...]}`）で出るのは、接続不能・切断など CLI 側のエラーだけ。
-  コマンドが見つからない（終了コード 13）・引数の誤り（終了コード 2）は標準出力が空で、理由は標準エラーに平文で出る
-- `unity` CLI 1.0 は、失敗したテストを含む `test status` の完了や、自前コマンドの `success:false` の結果を終了コード 6 で返す。
-  一致するテストが 0 件の完了は終了コード 2（`No selected tests found.`）。どれも結果は標準出力に出ているので、
-  スクリプトは終了コードではなく中身で判断している。`unity cmd` を手で叩いたときも、終了コードだけで「失敗」と読まないこと
+- コンパイル完了直後・PlayMode突入直後のドメインリロード中（通常1〜2秒）は、Pipelineサーバーが一時的に落ちて `unity cmd` が
+  失敗する。**エディタが未起動という意味ではなく**、リロードの完了とともに復帰する。主な現れ方は次のとおり
+  - `No Unity Editor instances found with reachable Pipeline servers.`（実地検証済み、2026-08-21）
+  - `EDITOR_NOT_RUNNING`（終了コード 12。`No Pipeline instance found for project: ... Make sure Unity Editor is running`。実地検証済み、2026-11-13）
+  - `PIPELINE_UNREACHABLE`（終了コード 12。利用プロジェクトでの実測、2026-11-13）
+  - `EDITOR_CONNECTION_REFUSED`（終了コード 12。`Cannot connect to Unity Editor Pipeline server`。利用プロジェクトでの実測、2026-12-30）
+  - `EDITOR_NOT_READY`（終了コード 14。`did not accept '<グループ>' within Ns`。実地検証済み、2026-12-30）
+  - `the Editor closed the connection ...`（終了コード 6。実地検証済み、2026-11-13）、`EDITOR_CONNECTION_LOST`（実地検証済み、2026-12-30）
+
+  スクリプトはこれらを一時的失敗として有限の予算でリトライするので、ふつうは意識しなくてよい。`unity cmd` を直接叩いて
+  遭遇したときは、「未接続」と即断せず数秒待って再試行する。ただし最後の行の 2 つは、コマンドが届いて**実行されたあとで応答だけが
+  失われた**可能性がある（busy を示す終了コード 17 `EDITOR_BUSY` も同じ。17 は実機では未確認）。バッチと絞り込みのスクリプトは
+  同じ id で送り直すので二重に実行されず、アセンブリ指定のスクリプトは、始まっていないと確かめられたときだけ 1 回送り直す
+- アセンブリ指定のスクリプトは、起動の応答を失っている間に別の利用者が `test run` を始めると、その実行を自分のものとして追う
+  （応答から見分けられない）。バッチと絞り込みのスクリプトでは起きない
+- `unity` CLI の `--json` は結果だけを出す（`success`/`command`/`data`/`target` の外枠は無い。実地検証済み、2026-11-13）。
+  配列を返すコマンド（`test list`）は 1 行 1 オブジェクトで出る。`{success:false, data, errors:[...]}` の形で出るのは、接続不能・
+  切断など CLI 側のエラーだけ。コマンドが見つからない（終了コード 13）・引数の誤り（終了コード 2）は標準出力が空で、理由は標準エラーに平文で出る
+- 失敗したテストを含む `test status` の完了や、自前コマンドの `success:false` の結果は終了コード 6 で返る（実地検証済み、2026-12-30）。
+  結果は標準出力に出ているので、`unity cmd` を手で叩いたときも、終了コードだけで「失敗」と読まないこと
+- PlayMode の結果が返った直後の 1〜2 秒は、Test Framework の一時シーン `Assets/InitTestScene….unity` が残る
+  （実地検証済み、2026-12-30）。直後の `git status` に現れるので、コミットに含めない
+- PlayMode への突入の途中での取り消しや、ほかの実行の割り込みがあると、開いていたシーンが無題のシーンに変わることがある
+  （実地検証済み、2026-12-30）。PlayMode 同士の割り込みの後は、一時シーン `InitTestScene…` が dirty のまま残る。
+  次の実行が未保存の変更として断られ、一覧がこの一時シーンだけなら、破棄してよいことを添えてユーザーに片付けてもらう
+- Play Mode の中で EditMode のテストを始めると、自前のコマンド（バッチ・絞り込み）の実行は Test Framework のエラーで `error` に
+  なる（実地検証済み、2026-12-30。スクリプトは終了コード 2）。アセンブリ指定の場合は未確認。どちらも、ユーザーに Play Mode を
+  終えてもらってから流す
 - ステップ2でクラス名を単純な部分一致（`contains`）でgrepすると、対象クラス名が別クラス名の末尾に
   含まれるだけのケースを誤って候補に含めてしまう（実地確認済み、2026-08-22。別プロジェクトでの
   検証中に、`FooTest`を検索したところ無関係な`BarFooTest`のメソッドまで一致し、候補数を誤カウント
@@ -558,26 +528,15 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
   ただし発生自体を防げるわけではないので、テスト対象プロジェクトで `.unity`/`.prefab` を編集する
   作業では、対象がUnity上で開かれていないか（開いていれば閉じるかリロードしてもらうか）を
   事前に意識しておくとダイアログの発生自体を避けられる
-- **`get_console_logs` は `com.unity.pipeline` 0.7.0-exp.1 以降に存在しない**（ソースから削除済み。
-  CHANGELOG にのみ残る）。0.6 向けに書かれた手順をそのまま流用すると `Command Not Found` で
-  失敗する。代わりに `console get`（引数: `--tail`（既定100）/ `--level log|warn|error`（**下限**
-  severity）/ `--since` / `--since-session`）を使う。`console get` の `entries[]` は `logType` で
-  Unity の正確な LogType（Exception/Assert の区別を含む）を持つ
-- `console get` は Editor コンソール自身のストアから **backfill** する。キャプチャ開始前に記録された
-  コンパイルエラーは sticky エントリとして残り、次のコンパイル完了まで消えないため、`console get`
-  の結果には「今回の実行で出たわけではないエラー」が混ざりうる。また cursor まわりに
-  `since` / `since-session` / `reset` / `dropped` があり、過去セッションの cursor を渡すと
-  空ではなく `reset=true` / `dropped=true` 付きの末尾が返る。件数だけを見て判断しない
-- `console get` / `script recompile_status` が返す `compilationFailed` は、Unity のネイティブなコンパイル
-  失敗フラグを**2秒以内にサンプリングできた場合にのみ**有効で、古ければ false に倒れる。
-  サンプリングはメインスレッドで動くため、ドメインリロード中・ダイアログブロック中は止まる。
-  `ensure-compile-clean.sh` がドメインリロード完了の確認**後**に `script recompile_status` を
-  読み直しているのはこのためで、この順序を崩すと「エラーがあるのに false」を拾いうる
-- `console clear` は sticky なコンパイルエラーを消さない（Unity の `LogEntries.Clear` が
-  skip するため）。「コンソールをクリアしたのにエラーが残っている」のは正常な挙動であり、
-  クリア後にエラーが見えることを「前回の残骸だから無視してよい」と解釈してはならない。
-  なお `console clear` は 0.7 でも `MainThreadRequired` が既定（true）のままなので、
-  依然ダイアログでブロックされうる（`exit 4` の経路）
+- コンソールの内容は `console get`（引数: `--tail`（既定100）/ `--level log|warn|error`（**下限** severity）/ `--since` /
+  `--since-session`）で読む。`get_console_logs` というコマンドは存在しない。過去セッションの cursor を渡すと、空ではなく
+  `reset=true` / `dropped=true` 付きの末尾が返る。件数だけを見て判断しない
+- `console clear` をすると、コンパイルエラーが残ったままでも、続く `console get` は 0 件になる（実地検証済み、2026-12-30）。
+  **`console get` の `entries` が空でも「エラー無し」とは限らない。** コンパイルエラーの有無と内容は、
+  `script recompile_status` の `failed` と `errors` で見る
+- `script recompile_status` の `compilationFailed` は、メインスレッドで2秒以内にサンプリングできた場合にのみ有効で、古ければ
+  false に倒れる。逆に、エラーを直した直後はリロードが済むまで true のまま残る。手で読むときは、エディタが落ち着いてから
+  `failed` とあわせて見る
 
 ## 禁止事項
 
@@ -594,18 +553,11 @@ ${CLAUDE_SKILL_DIR}/scripts/run-tests-filtered-playmode.sh [--assembly <アセ�
 - `--filter-type testName` にカンマ区切りの複数値を渡さない
 - 単一テスト・クラス一括の実行に `--filter-type testName` を使わない（部分一致で対象外のテストまで
   実行される）。ステップ2で得た `FullName` の一覧をバッチスクリプトに渡す
-- EditModeのアセンブリ全体の実行は必ず `scripts/run-editmode-test.sh` 経由で行う。`unity cmd test run
-  --mode EditMode` を直接（スクリプトを介さず）呼ばない
-- バッチのEditModeテスト実行は必ず `scripts/run-tests-batch-editmode.sh` 経由で行う。`unity cmd
-  wr.testrunner run_tests_batch_editmode` を直接（スクリプトを介さず）呼ばない
-- PlayModeのアセンブリ全体の実行は必ず `scripts/run-playmode-test.sh` 経由で行う。`unity cmd test run
-  --mode PlayMode` を直接（スクリプトを介さず）呼ばない
-- バッチのPlayModeテスト実行は必ず `scripts/run-tests-batch-playmode.sh` 経由で行う。`unity cmd
-  wr.testrunner run_tests_batch_playmode` を直接（スクリプトを介さず）呼ばない
-- 除く名前・カテゴリによる絞り込み実行は必ず `scripts/run-tests-filtered-editmode.sh` /
-  `scripts/run-tests-filtered-playmode.sh` 経由で行う。`unity cmd wr.testrunner run_tests_filtered_editmode` /
-  `run_tests_filtered_playmode` を直接（スクリプトを介さず）呼ばない（実行前の名前の実在確認と、PlayMode の
-  stale 検知が働かないため）
+- テスト実行は必ずステップ5のスクリプト経由で行う。`unity cmd test run`、`unity cmd wr.testrunner run_tests_batch_editmode` /
+  `run_tests_batch_playmode` / `run_tests_filtered_editmode` / `run_tests_filtered_playmode` を直接（スクリプトを介さず）呼ばない
+  （残った実行の取り消し、名前の実在確認、結果が今回の実行のものかの照合が働かないため）。公式の `unity-pipeline` スキルなどが
+  `unity command test run --wait` を案内していても、テストは本スキルのスクリプトで流す
+- `test run` の応答が `--save` を勧めても使わない（保存するかどうかはユーザーが決める）
 - アセンブリから一部を除いて流すために、`test list` から残りの `FullName` の一覧を組み立ててバッチスクリプトに
   渡さない。絞り込み実行スクリプトに除く名前を渡す
 - カテゴリで絞るときに `--filter-type category` を使わない。絞り込み実行スクリプトを使う

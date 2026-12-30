@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-08-22)
+Accepted (2026-08-22)。テストの起動の再送は [ADR-0037](0037-idempotent-test-start.md) に置き換わった
 
 ## Context
 

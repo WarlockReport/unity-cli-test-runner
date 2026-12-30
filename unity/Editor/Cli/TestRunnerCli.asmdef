@@ -8,9 +8,10 @@
     "overrideReferences": false,
     "precompiledReferences": [],
     "autoReferenced": true,
-    "defineConstraints": ["TESTRUNNER_CLI_AVAILABLE"],
+    "defineConstraints": ["TESTRUNNER_CLI_AVAILABLE", "TESTRUNNER_CLI_HAS_TEST_FRAMEWORK"],
     "versionDefines": [
-        { "name": "com.unity.pipeline", "expression": "1.0.0", "define": "TESTRUNNER_CLI_AVAILABLE" }
+        { "name": "com.unity.pipeline", "expression": "1.2.0", "define": "TESTRUNNER_CLI_AVAILABLE" },
+        { "name": "com.unity.test-framework", "expression": "1.4.0", "define": "TESTRUNNER_CLI_HAS_TEST_FRAMEWORK" }
     ],
     "noEngineReferences": false
 }
