@@ -98,10 +98,11 @@ is_busy_after_accept() {
 
 # 失敗したコマンドが、実行されたかもしれないものかどうか（送ったあとで接続が切れた・応答が壊れた・受け取られたまま busy）。
 # 当てはまらない一時的失敗は、コマンドが送れていないので、そのまま再送しても二重実行にならない。
+# 送信の失敗（Network error）は送ったあとの切断でも出うるため、確かめずに再送しないようこちらに含める。
 # 使い方: is_maybe_executed_failure <応答>   戻り値: 0=実行されたかもしれない / 1=それ以外
 is_maybe_executed_failure() {
   local raw="$1"
-  grep -qE 'the Editor closed the connection|Invalid response format from Pipeline server|"code"[[:space:]]*:[[:space:]]*"EDITOR_CONNECTION_LOST"' <<<"$raw" && return 0
+  grep -qE 'the Editor closed the connection|Invalid response format from Pipeline server|Network error: An error occurred while sending the request|"code"[[:space:]]*:[[:space:]]*"EDITOR_CONNECTION_LOST"' <<<"$raw" && return 0
   is_busy_after_accept "$raw"
 }
 
@@ -251,7 +252,7 @@ is_queued_behind_other_command() {
 report_queued_behind_other_command() {
   local command_label="$1"
   echo "${command_label} は、前のコマンドがまだ終わっていないため始められず、時間切れになりました。" >&2
-  echo "  前のコマンドの実行が続いているか、そのコマンドがモーダルダイアログで止まっている可能性があります。" >&2
+  echo "  前のコマンドの実行が続いているか、ダイアログの可能性があります（そのコマンドがモーダルダイアログで止まっている）。" >&2
   echo "  Unityエディタにダイアログが出ていないかをユーザーに確かめてもらい、出ていれば閉じてもらう（シーンの保存確認なら Cancel）。" >&2
   echo "  出ていなければ、前のコマンドが終わるまで待ってから実行し直す。" >&2
 }
@@ -269,7 +270,6 @@ report_queued_behind_other_command() {
 #         2=判別できない。script recompile_status 自体が前のコマンドの終了待ちで始められなかった
 #           （テストのコマンドが出したダイアログが開いたままのとき、実機でこうなった。2026-12-19）。
 #           前のコマンドがダイアログで止まっているか、まだ実行中なので、呼び出し元は report_queued_behind_other_command で案内する
-#           （ダイアログの可能性があることは、ここで標準エラーに案内する）
 # プローブ自体が「コマンドが見つからない」で失敗した場合は、ダイアログでもハングでもなく版の組み合わせの
 # ずれなので、exit_on_version_mismatch で終える（戻らない）。0.9 未満のサーバーでは、同名のフラットな
 # コマンドがある `console clear` 等が引数エラーで失敗し、ここで初めて版のずれが分かることがある。
@@ -286,7 +286,6 @@ is_blocked_by_dialog() {
     exit_on_version_mismatch 3 "$UNITY_CMD_OUT"
   fi
   if is_queued_behind_other_command "$UNITY_CMD_DIAG"; then
-    report_possible_dialog
     return 2
   fi
   return 1
