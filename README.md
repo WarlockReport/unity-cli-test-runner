@@ -138,7 +138,7 @@ Unity 側パッケージは、git URL の `#<タグ>` を書き換えます。
   テストは止めていないので、続きを待つときは、流し直さずに、その id を添えて「続きを待って」と依頼してください。30 分より長く
   かかると分かっているテストは、待つ時間を依頼文に書いてください
 - **1 つの Editor で、テストを並行して流さないでください。** 実行中のテストがあると、スキルは取り消さずに、新しい依頼のほうを断ります。
-  ただし、確認の直後に始まった実行は防げず、切り分け用の個別スクリプトは、残っている実行を取り消してから始めます
+  起動の直前にも確かめますが、その直後に始まった実行は防げません。切り分け用の個別スクリプトは、残っている実行を取り消してから始めます
 - **未保存の変更があるシーンか、開いている Prefab Mode があると、テストを 1 件も流しません**（Prefab Mode は未変更でも）。
   保存も破棄もしないので、Unity エディタで片付けてから流し直してください。理由は
   [ADR-0033](docs/decisions/0033-hold-tests-on-dirty-scenes.md)・[ADR-0038](docs/decisions/0038-refuse-tests-on-unsaved-and-prefab-mode.md)
@@ -159,7 +159,7 @@ Unity 側パッケージは、git URL の `#<タグ>` を書き換えます。
 ```
 .claude-plugin/    マーケットプレイスmanifest
 claude-plugin/     Claude Codeプラグイン本体（インストール時にこのディレクトリだけが複製される）
-  skills/          unity-cli-test-runner・unity-compile-check スキル本体（SKILL.md・スクリプト）
+  skills/          unity-cli-test-runner・unity-compile-check スキル本体（SKILL.md・スクリプト・要るときだけ読む references/）
   agents/          テスト実行専用サブエージェント定義
 unity/             Unity側UPMパッケージ（Editor拡張）
 TestProject/       開発・検証用のUnityプロジェクト（配布物には含まれない）

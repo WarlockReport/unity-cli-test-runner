@@ -17,6 +17,9 @@
 #    "problems": [{"name":<名前>,"reason":<理由>,"candidates":["<FullName>（<Mode>）"]}],
 #    "notes":    [<補足の文>]}
 #
+# クラスの指定では、入れ子のクラス（FullName は「外側+内側」）のテストは流れない（実地検証済み、2027-01-01、EditMode）。
+#   流す対象には足さず、同じ依頼で指定されていない入れ子のクラスを notes に出す。1 件も流さない（problems がある）ときは出さない
+#
 # reason の一覧:
 #   not-found             … どこにも無い（candidates は、大文字小文字を無視して名前を含むクラスを 10 件まで）
 #   ambiguous             … 末尾の一致が複数のクラス・メソッドに当たる
@@ -116,6 +119,27 @@ def lookup($name; $methods_only):
         end
     end;
 
+# 引数付きのフィクスチャがあるか、そのまま流せるテストが 1 つも無いクラス。クラスの名前では流せない
+def is_unrunnable_class: any(.[]; .kind == "fixture") or (any(.[]; .kind == "ok") | not);
+
+# 名前の一覧を、候補の表示と同じ 10 件までで省いてつなぐ
+def listed: (.[:10] | join("、")) + (if length > 10 then "、ほか \(length - 10) 件" else "" end);
+
+# クラスに当たった名前 1 つについて、指定されていない入れ子のクラスを知らせる文を返す。$selected は、流す対象の一覧
+def nested_notes($all; $selected):
+  . as {$name, selected: {$mode, $full}}
+  | ($full + "+") as $prefix
+  | [$all[] | select(.mode == $mode and (.class | startswith($prefix)))
+      # 表示名に「.」を含むテストは、クラス名を長く読み違えている。入れ子のクラスの名前に「.」は無いので、そこで切る
+      | .class |= $prefix + (ltrimstr($prefix) | split(".")[0])]
+  | group_by(.class)
+  | map({full: .[0].class, unrunnable: (is_unrunnable_class or (.[0].class | contains(",")))})
+  | map(select(.full as $nested | any($selected[]; .mode == $mode and .full == $nested) | not))
+  | (map(select(.unrunnable | not) | .full) | select(. != [])
+      | "\($name): 入れ子のクラスは含みません（\(listed)）。流すときは、この名前を指定してください"),
+    (map(select(.unrunnable) | .full) | select(. != [])
+      | "\($name): 入れ子のクラスは含みません（\(listed)）。引数付きのフィクスチャなどのため、名前では流せません");
+
 # 候補の表示
 def labeled($full; $mode): "\($full)（\($mode)）";
 
@@ -164,7 +188,7 @@ def resolve($all; $name):
     $t[0] as {$type, $full, $rs}
     # クラスは、ノードごと流すので、そのまま流せるテストが 1 つでもあれば引数を外せないものが混ざっていてもよい。
     # 引数付きのフィクスチャがあるときと、メソッドに引数を外せないものがあるときは止める
-    | (if $type == "class" then any($rs[]; .kind == "fixture") or (any($rs[]; .kind == "ok") | not)
+    | (if $type == "class" then $rs | is_unrunnable_class
        else any($rs[]; .kind != "ok") end) as $unrunnable
     | if $hit.forced or $unrunnable then
         problem("parameterized-fixture"; [$rs[] | labeled(.raw; .mode)] | unique | .[:10])
@@ -176,7 +200,7 @@ def resolve($all; $name):
         problem("parameterized-fixture"; $t | candidates)
         + {note: "\($name) はカンマを含む名前（\($full)）になるため、名前では流せません"}
       else
-        {name: $name, selected: {mode: $rs[0].mode, full: $full}}
+        {name: $name, selected: {type: $type, mode: $rs[0].mode, full: $full}}
         + (if $hit.widened then {note: "\($name) はメソッドの全ケースを流します"} else {} end)
       end
   end;
@@ -186,12 +210,15 @@ def resolve($all; $name):
 | [.[] | .Assembly as $a | readings + {assembly: $a}] as $all
 | (reduce ($names[] | split_names) as $n ([]; if index([$n]) then . else . + [$n] end)) as $wanted
 | [$wanted[] as $n | resolve($all; $n)] as $results
+| [$results[] | .selected // empty] as $selected
 | {
     groups: [ ("EditMode", "PlayMode") as $mo
-              | [$results[] | .selected // empty | select(.mode == $mo) | .full] | unique
+              | [$selected[] | select(.mode == $mo) | .full] | unique
               | select(length > 0)
               | {mode: $mo, names: .} ],
     resolved: [$results[] | select(.selected) | .name],
     problems: [$results[] | .problem // empty],
-    notes: [$results[] | .note // empty]
+    notes: ([$results[] | .note // empty]
+            + (if any($results[]; .problem) then []
+               else [$results[] | select(.selected.type == "class") | nested_notes($all; $selected)] end))
   }
