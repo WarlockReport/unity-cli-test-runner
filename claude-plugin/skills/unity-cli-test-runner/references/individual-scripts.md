@@ -154,7 +154,8 @@ ensure-compile-clean.sh
   - **単一クラスに閉じた複数件**（1つのクラス名に一致するメソッドが複数、かつ assembly より狭い粒度）:
     対話や確認を挟まず、ステップ5でそのクラスの `FullName` の一覧をバッチスクリプトに渡す1回の呼び出しで
     実行する。これがテスト実行依頼で最も頻出する粒度であり、「クラスを実行して」という指示自体がその
-    全メソッド実行の意図とみなせるため、ここで実行をためらわない
+    全メソッド実行の意図とみなせるため、ここで実行をためらわない。クラス全体なら、一覧の代わりにクラスの `FullName` を
+    そのまま渡せる（`[Explicit]` の扱いが変わる。ステップ5参照）
   - **「アセンブリ（または Mode 全体）から一部を除いて流す」「カテゴリで絞って流す」依頼**（例: 「`Foo.Tests` を
     `Ns.SlowViewTest` 抜きで」「`Slow` カテゴリ以外を」「`Smoke` カテゴリだけ」）: ステップ5で絞り込み実行スクリプト
     （`run-tests-filtered-editmode.sh` / `run-tests-filtered-playmode.sh`）を使う。残るテストの `FullName` の一覧を
@@ -174,7 +175,7 @@ ensure-compile-clean.sh
 
 | 対象の性質 | 実行方法 |
 | --- | --- |
-| 単一テスト／単一クラス／複数クラスにまたがる個別FullNameの集合 | ステップ2で得た `FullName` の一覧を `scripts/run-tests-batch-editmode.sh`（EditMode）または `scripts/run-tests-batch-playmode.sh`（PlayMode）に渡す |
+| 単一テスト／単一クラス／複数クラスにまたがる個別FullNameの集合 | ステップ2で得た `FullName` の一覧を `scripts/run-tests-batch-editmode.sh`（EditMode）または `scripts/run-tests-batch-playmode.sh`（PlayMode）に渡す。クラス全体なら、クラスの `FullName` をそのまま渡せる |
 | 単一アセンブリ全体（名前を部分文字列として含む別アセンブリが無い場合） | `scripts/run-editmode-test.sh <アセンブリ名> assembly`（EditMode）または `scripts/run-playmode-test.sh <アセンブリ名> assembly`（PlayMode） |
 | アセンブリ／Mode 全体から、除く名前・カテゴリで絞り込んだ集合 | `scripts/run-tests-filtered-editmode.sh`（EditMode）または `scripts/run-tests-filtered-playmode.sh`（PlayMode）に名前付き引数で渡す |
 

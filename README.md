@@ -159,7 +159,7 @@ Unity 側パッケージは、git URL の `#<タグ>` を書き換えます。
 ```
 .claude-plugin/    マーケットプレイスmanifest
 claude-plugin/     Claude Codeプラグイン本体（インストール時にこのディレクトリだけが複製される）
-  skills/          unity-cli-test-runner・unity-compile-check スキル本体（SKILL.md・スクリプト）
+  skills/          unity-cli-test-runner・unity-compile-check スキル本体（SKILL.md・スクリプト・要るときだけ読む references/）
   agents/          テスト実行専用サブエージェント定義
 unity/             Unity側UPMパッケージ（Editor拡張）
 TestProject/       開発・検証用のUnityプロジェクト（配布物には含まれない）

@@ -44,8 +44,8 @@ SKILL.md には通常の実行に要ることだけを残し、残りを `refere
 | | バイト数 | 文字数 |
 | --- | --- | --- |
 | 変更前の SKILL.md | 76,456 | 36,530 |
-| 変更後の SKILL.md | 15,344 | 7,482 |
-| `references/individual-scripts.md` | 39,141 | 18,669 |
+| 変更後の SKILL.md | 15,334 | 7,446 |
+| `references/individual-scripts.md` | 39,379 | 18,777 |
 | `references/troubleshooting.md` | 8,427 | 3,713 |
 | `references/known-issues.md` | 12,088 | 6,130 |
 
