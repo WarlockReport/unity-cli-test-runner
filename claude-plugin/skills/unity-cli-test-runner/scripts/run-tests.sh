@@ -15,7 +15,8 @@
 #   <名前>              クラスかメソッドの名前。完全名でなくても、末尾の一致（FooTest、FooTest.Run）が 1 つに決まればよい
 #   --assembly など     run-tests-filtered-*.sh と同じ意味（完全一致）。少なくとも 1 つ指定する
 #   --mode              依頼に Mode が書かれているときに渡す。実際と違えば実行しない
-#   --wait              開始から戻るまでの目安の秒数（既定 540。Bash の上限 600 秒に余裕を持たせた値）
+#   --wait              開始から戻るまでの目安の秒数（既定 540。Bash の上限 600 秒に余裕を持たせた値）。
+#                       短くしても、テストの終わりを待つポーリングの予算は 10 秒より短くならない
 #   --timeout           EditMode のテストを Unity 側で打ち切る秒数（既定 300）。PlayMode では使わない
 #   --compile-budget    ensure-compile-clean.sh に渡すポーリング予算の秒数（既定 60。30 より短くはしない）
 #   --replace           残っている実行の id が <id> と一致するときだけ、取り消してから始める。自分が始めた実行か、
@@ -25,7 +26,7 @@
 # 出力（標準出力は、報告にそのまま貼れる行だけにする。成功した段階は標準エラーにも何も出さない）:
 #   MODE <EditMode|PlayMode>             確定した Mode
 #   NOTE <補足>                          引数付きケースの拡大、打ち切りの切り詰め、0 件、結果に無い名前、流していない対象、
-#                                        ダイアログの可能性（RUNNING と一緒に出る。断定ではない）など
+#                                        前の実行を確かめられなかったこと、ダイアログの可能性（RUNNING と一緒に出る。断定ではない）など
 #   SUMMARY / FAIL / MISMATCH / SOURCE   summarize-test-result.sh の出力のまま。SOURCE のファイルは消さずに残す
 #   STOP <段階> exit=<n>                 止まった段階（previous-run・editor・compile・unsaved・resolve・run。--resume では run だけ）。
 #                                        続けて、その段階の標準エラーと標準出力
@@ -223,8 +224,10 @@ run_stage() {
 
 # 前の実行が残っていないかを確かめる。残っていれば、理由を標準出力に出して 1 で終わる。
 # 取り消すのは、実行中の id が --replace の id と一致したときだけ（止められなければ 2 で終わる）。
-# 一時的な失敗で状態を読めないとき、once なら WORK_DIR/previous_unread を残してすぐ戻る。エディタの確認が接続の回復を待つので、
-# その後に wait で読み直す。wait でも読めなければ戻る。待っても変わらない失敗（版のずれなど）では、どちらもすぐ戻る。
+# 状態を読めないとき、once なら WORK_DIR/previous_unread を残してすぐ戻る。エディタの確認が接続の回復を待つので、その後に
+# wait で読み直す。wait でも最後まで読めなければ、previous_unread を残して戻る。
+# 読めなかったことを「残っていない」と扱うと、後の実行のスクリプトが、確かめていない実行を黙って取り消す。そのため、空・途中で
+# 切れた応答・時間切れを含めて読み直し、すぐ戻るのは、待っても変わらないと分かる版のずれだけにする（後の段階が同じ理由で止まる）。
 # 使い方: check_previous_run <once|wait>
 check_previous_run() {
   local patience="$1" started=$SECONDS deadline active=0
@@ -232,7 +235,8 @@ check_previous_run() {
   rm -f "${WORK_DIR}/previous_unread"
 
   while true; do
-    if read_test_run_state own "$deadline" 30 && [ "$TEST_RUN_STATUS" != "malformed" ]; then
+    # メインスレッドを使わない照会なので、テストの実行中でも待たされない。応答が無いときに予算を 1 回で使い切らないよう、短く切り上げる
+    if read_test_run_state own "$deadline" 5 && [ -n "$TEST_RUN_STATUS" ] && [ "$TEST_RUN_STATUS" != "malformed" ]; then
       if [ "$TEST_RUN_STATUS" = "running" ]; then
         replace_or_refuse "$(json_field "$UNITY_CMD_OUT" requestId)"
         return 0
@@ -243,20 +247,26 @@ check_previous_run() {
       # ステータスファイルの書き込みの途中でも、実行が残っていることは分かる
       active=1
     elif [ "$active" -eq 0 ]; then
-      [ "$TEST_RUN_STATUS" = "malformed" ] || is_transient_failure "$UNITY_CMD_DIAG" || return 0
-      if [ "$patience" = "once" ]; then
-        touch "${WORK_DIR}/previous_unread" || exit 2
-        return 0
-      fi
+      ! is_last_read_version_mismatch || return 0
+      [ "$patience" = "wait" ] || break
     fi
     [ "$SECONDS" -lt "$deadline" ] || break
     poll_sleep "$started"
   done
 
-  [ "$active" -eq 1 ] || return 0
+  if [ "$active" -eq 0 ]; then
+    touch "${WORK_DIR}/previous_unread" || exit 2
+    return 0
+  fi
   echo "前のテスト実行か、その後片付けが ${PREVIOUS_RUN_WAIT_SECONDS} 秒以内に終わらなかったため、何も始めず、取り消しもしていません。"
   echo "Test Runner ウィンドウや本体の test run から始めた実行か、ダイアログで止まっている可能性があります。終わったことを確かめてもらってから流し直してください。"
   exit 1
+}
+
+# 直前の unity cmd を読めなかった理由が、待っても変わらない版のずれかどうか
+is_last_read_version_mismatch() {
+  [ "$UNITY_CMD_RC" -eq 13 ] || is_command_not_found "$UNITY_CMD_DIAG" || is_test_framework_missing "$UNITY_CMD_DIAG" ||
+    is_legacy_cli_envelope "$UNITY_CMD_OUT" || is_legacy_upm_payload "$UNITY_CMD_OUT"
 }
 
 # 実行中の前の実行を、--replace の id と一致すれば取り消し、後片付けを待って戻る。それ以外は断って 1 で終わる。
@@ -691,7 +701,10 @@ fi
 # 実行のスクリプトは、残っている実行を id を確かめずに取り消してから始める。コンパイルより前に、ここで確かめて断る
 run_stage previous-run check_previous_run once
 run_stage editor "${SCRIPT_DIR}/check-editor-ready.sh"
-[ ! -e "${WORK_DIR}/previous_unread" ] || run_stage previous-run check_previous_run wait
+if [ -e "${WORK_DIR}/previous_unread" ]; then
+  run_stage previous-run check_previous_run wait
+  [ ! -e "${WORK_DIR}/previous_unread" ] || note "前の実行が残っているかを確かめられないまま進みました。残っていれば、テストの起動の前に取り消されることがあります"
+fi
 run_stage compile "${SCRIPT_DIR}/ensure-compile-clean.sh" "$(compile_budget)"
 run_stage unsaved "${SCRIPT_DIR}/check-dirty-scenes.sh"
 
