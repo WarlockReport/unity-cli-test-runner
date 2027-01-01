@@ -1,40 +1,51 @@
 #!/usr/bin/env bash
 #
 # unity-cli-test-runner スキルの通常の手順を 1 コマンドにまとめる。
-# エディタの確認 → コンパイルの確定 → 未保存の変更の確認 → テスト名と Mode の確定 → 実行 → 要約、を順に行い、
-# 問題があればその段階で止まる。各段階の中身は既存のスクリプトで、ここは順番・時間の配分・出力だけを受け持つ。
+# 前の実行が残っていないかの確認 → エディタの確認 → コンパイルの確定 → 未保存の変更の確認 → テスト名と Mode の確定 →
+# 実行 → 要約、を順に行い、問題があればその段階で止まる。各段階の中身は既存のスクリプトで、ここは順番・時間の配分・出力だけを受け持つ。
 # 判断に迷う状況（名前が見つからない・複数に当たる・Mode が決まらない）では、1 件も流さずに止まる。
+# 前の実行が残っているときも、取り消さずに止まる。続きを待つつもりで元のコマンドを打ち直しただけで、長いテストを失わないため。
 #
 # 使い方:
 #   run-tests.sh <名前>... [--mode EditMode|PlayMode] [--timeout <秒>] [--wait <秒>] [--compile-budget <秒>]
 #   run-tests.sh [--assembly <名前>] [--exclude <CSV>] [--include-category <CSV>] [--exclude-category <CSV>] [--mode ...] [...]
-#   2 つの形は混ぜられない。同じオプションは 1 回だけ指定できる（2 つ目で黙って上書きすると、除いたつもりのテストが流れるため）
+#   run-tests.sh --resume <id> [--wait <秒>]
+#   3 つの形は混ぜられない。前の 2 つには --replace <id> を足せる。
+#   同じオプションは 1 回だけ指定できる（2 つ目で黙って上書きすると、除いたつもりのテストが流れるため）
 #   <名前>              クラスかメソッドの名前。完全名でなくても、末尾の一致（FooTest、FooTest.Run）が 1 つに決まればよい
 #   --assembly など     run-tests-filtered-*.sh と同じ意味（完全一致）。少なくとも 1 つ指定する
 #   --mode              依頼に Mode が書かれているときに渡す。実際と違えば実行しない
 #   --wait              開始から戻るまでの目安の秒数（既定 540。Bash の上限 600 秒に余裕を持たせた値）
 #   --timeout           EditMode のテストを Unity 側で打ち切る秒数（既定 300）。PlayMode では使わない
 #   --compile-budget    ensure-compile-clean.sh に渡すポーリング予算の秒数（既定 60。30 より短くはしない）
+#   --replace           残っている実行の id が <id> と一致するときだけ、取り消してから始める。自分が始めた実行か、
+#                       止めてよいと分かっている実行にだけ使う。何も残っていなければ、付けていないのと同じ
+#   --resume            すでに始まっている <id> の実行の続きを待ち、結果を要約する。起動も取り消しもしない
 #
 # 出力（標準出力は、報告にそのまま貼れる行だけにする。成功した段階は標準エラーにも何も出さない）:
 #   MODE <EditMode|PlayMode>             確定した Mode
-#   NOTE <補足>                          引数付きケースの拡大、打ち切りの切り詰め、0 件、結果に無い名前、流していない対象など
+#   NOTE <補足>                          引数付きケースの拡大、打ち切りの切り詰め、0 件、結果に無い名前、流していない対象、
+#                                        ダイアログの可能性（RUNNING と一緒に出る。断定ではない）など
 #   SUMMARY / FAIL / MISMATCH / SOURCE   summarize-test-result.sh の出力のまま。SOURCE のファイルは消さずに残す
-#   STOP <段階> exit=<n>                 止まった段階（editor・compile・unsaved・resolve・run）。続けて、その段階の標準出力と標準エラー
+#   STOP <段階> exit=<n>                 止まった段階（previous-run・editor・compile・unsaved・resolve・run。--resume では run だけ）。
+#                                        続けて、その段階の標準エラーと標準出力
 #   RESOLVED <名前...>                   名前の問題で止まったときの、解決できた名前（空白などを含む名前は引用符で囲む）
-#   RUNNING id=<id> と NEXT <コマンド>   まだ実行中。その実行の id と、続きを待つコマンド
+#   RUNNING id=<id>                      実行中のテストの id。STOP previous-run の後ろでは、残っている前の実行の id
+#   NEXT <コマンド>                      続きを待つコマンド（終了コード 5 のとき）。絶対パス付きで、そのまま実行できる
 #   実行の段階の標準エラーは、そのまま標準エラーにも流す
 #
 # 前提: `unity`（Pipelineサーバー経由で起動中エディタに接続するCLI。1.4.0 以降）と `jq` がPATH上にあること。
 #
 # 終了コード（途中の段階の終了コードは、そのままこのスクリプトの終了コードになる）:
 #   0  結果確定（PASS/FAILは問わない）
-#   1  テストを 1 件も流していない。コンパイルエラー、未保存の変更、名前の問題、時間の残りが足りないなど、片付ければ流せるもの
+#   1  テストを 1 件も流していない。コンパイルエラー、未保存の変更、名前の問題、残っている前の実行、
+#      時間の残りが足りないなど、片付ければ流せるもの
 #      （EditMode の結果が出た後に PlayMode が止まった場合は、EditMode の結果を出したうえで、PlayMode 側の終了コードになる）
-#   2  使い方の誤り、ハング・タイムアウト、結果を持たない終わり方
-#   3  版の組み合わせのずれ、想定外の応答。要約を取り出せない場合も含む
+#   2  使い方の誤り、ハング・タイムアウト、結果を持たない終わり方。--replace で取り消した実行が止まらない、
+#      --resume の実行の記録が Unity 側に無い場合も含む
+#   3  版の組み合わせのずれ、想定外の応答。要約を取り出せない、--resume の id と違う実行しか見えない場合も含む
 #   4  ダイアログで塞がれている（ensure-compile-clean.sh が 4 を返した場合）
-#   5  まだ実行中（PlayMode だけ）。失敗ではない。流し直さず、続きを待つ
+#   5  まだ実行中（PlayMode と --resume だけ）。失敗ではない。流し直さず、NEXT のコマンドで続きを待つ
 
 set -euo pipefail
 
@@ -49,12 +60,16 @@ source "${SCRIPT_DIR}/_lib.sh"
 
 SCRIPT_NAME="run-tests.sh"
 
-# 子のポーリング予算と --wait の間に空ける秒数。起動と、予算を使い切った後の最後の読み取りと要約の分
+# 子のポーリング予算と --wait の間に空ける秒数。起動と、予算を使い切った後の最後の読み取り・ダイアログの疑いの確認・要約の分
 WAIT_MARGIN_SECONDS=20
 # 残りがこれより少なければ、EditMode は起動しない
 MIN_EDITMODE_SECONDS=60
 # 名前の問題で出す候補の件数の上限
 MAX_CANDIDATES=10
+# 前の実行の後片付けを待つ秒数
+PREVIOUS_RUN_WAIT_SECONDS=15
+# ダイアログの疑いを調べる unity status を打ち切る秒数（ダイアログ中は 1 回に約 5 秒かかる）
+UNITY_STATUS_LIMIT_SECONDS=10
 
 # ---- 引数 ----
 
@@ -68,12 +83,15 @@ TIMEOUT=300
 TIMEOUT_GIVEN=0
 WAIT_SECONDS=540
 COMPILE_BUDGET=60
+REPLACE_ID=""
+RESUME_ID=""
 
 # 使い方の誤りとして終える（戻らない）。使い方: exit_with_usage [理由]
 exit_with_usage() {
   [ -z "${1:-}" ] || echo "${SCRIPT_NAME}: $1 テストは実行していません。" >&2
-  echo "使い方: ${SCRIPT_NAME} <名前>... [--mode EditMode|PlayMode] [--timeout <秒>] [--wait <秒>] [--compile-budget <秒>]" >&2
-  echo "        ${SCRIPT_NAME} [--assembly <名前>] [--exclude <CSV>] [--include-category <CSV>] [--exclude-category <CSV>] [--mode EditMode|PlayMode] [--timeout <秒>] [--wait <秒>] [--compile-budget <秒>]" >&2
+  echo "使い方: ${SCRIPT_NAME} <名前>... [--mode EditMode|PlayMode] [--timeout <秒>] [--wait <秒>] [--compile-budget <秒>] [--replace <id>]" >&2
+  echo "        ${SCRIPT_NAME} [--assembly <名前>] [--exclude <CSV>] [--include-category <CSV>] [--exclude-category <CSV>] [--mode EditMode|PlayMode] [--timeout <秒>] [--wait <秒>] [--compile-budget <秒>] [--replace <id>]" >&2
+  echo "        ${SCRIPT_NAME} --resume <id> [--wait <秒>]" >&2
   exit 2
 }
 
@@ -82,7 +100,7 @@ parse_args() {
   while [ "$#" -gt 0 ]; do
     option="$1"
     case "$option" in
-      --mode|--timeout|--wait|--compile-budget|--assembly|--exclude|--include-category|--exclude-category) ;;
+      --mode|--timeout|--wait|--compile-budget|--assembly|--exclude|--include-category|--exclude-category|--replace|--resume) ;;
       -*) exit_with_usage "未知の引数です: ${option}" ;;
       *)
         # 空白とカンマだけの値を通すと、流す対象が無いまま進む
@@ -115,9 +133,19 @@ parse_args() {
       --exclude) EXCLUDE="$value" ;;
       --include-category) INCLUDE_CATEGORY="$value" ;;
       --exclude-category) EXCLUDE_CATEGORY="$value" ;;
+      --replace) REPLACE_ID="$value" ;;
+      --resume) RESUME_ID="$value" ;;
     esac
     shift 2
   done
+
+  if [ -n "$RESUME_ID" ]; then
+    # 続きを待つだけなので、流すテストや流し方の指定は受け取らない。黙って無視すると、その指定で流したように見える
+    seen="${seen/ --resume / }"
+    seen="${seen/ --wait / }"
+    [ "${#NAMES[@]}" -eq 0 ] && is_blank "$seen" || exit_with_usage "--resume と一緒に指定できるのは --wait だけです。"
+    return 0
+  fi
 
   local filters="${ASSEMBLY}${EXCLUDE}${INCLUDE_CATEGORY}${EXCLUDE_CATEGORY}"
   if [ "${#NAMES[@]}" -gt 0 ]; then
@@ -156,7 +184,8 @@ print_file() {
   [ -z "$(tail -c 1 "$1")" ] || echo
 }
 
-# 止まった段階と、その出力を標準出力に出す。使い方: print_stop <段階名> <終了コード> [出力のファイル...]
+# 止まった段階と、その出力を標準出力に出す。長い JSON が先に来ると理由が埋もれるので、呼び出し元は標準エラーの控えを先に渡す。
+# 使い方: print_stop <段階名> <終了コード> [出力のファイル...]
 print_stop() {
   local file
   printf 'STOP %s exit=%s\n' "$1" "$2"
@@ -186,8 +215,70 @@ run_stage() {
   shift
   ("$@") >"${WORK_DIR}/stage.out" 2>"${WORK_DIR}/stage.err" || rc=$?
   [ "$rc" -ne 0 ] || return 0
-  print_stop "$stage" "$rc" "${WORK_DIR}/stage.out" "${WORK_DIR}/stage.err"
+  print_stop "$stage" "$rc" "${WORK_DIR}/stage.err" "${WORK_DIR}/stage.out"
   finish "$rc"
+}
+
+# ---- 残っている前の実行（previous-run の段階。run_stage から呼ぶ） ----
+
+# 前の実行が残っていないかを確かめる。残っていれば、理由を標準出力に出して 1 で終わる。
+# 取り消すのは、実行中の id が --replace の id と一致したときだけ（止められなければ 2 で終わる）。
+# 一時的な失敗で状態を読めないとき、once なら WORK_DIR/previous_unread を残してすぐ戻る。エディタの確認が接続の回復を待つので、
+# その後に wait で読み直す。wait でも読めなければ戻る。待っても変わらない失敗（版のずれなど）では、どちらもすぐ戻る。
+# 使い方: check_previous_run <once|wait>
+check_previous_run() {
+  local patience="$1" started=$SECONDS deadline active=0
+  deadline=$((started + PREVIOUS_RUN_WAIT_SECONDS))
+  rm -f "${WORK_DIR}/previous_unread"
+
+  while true; do
+    if read_test_run_state own "$deadline" 30 && [ "$TEST_RUN_STATUS" != "malformed" ]; then
+      if [ "$TEST_RUN_STATUS" = "running" ]; then
+        replace_or_refuse "$(json_field "$UNITY_CMD_OUT" requestId)"
+        return 0
+      fi
+      [ "$TEST_FRAMEWORK_ACTIVE" = "true" ] || return 0
+      active=1
+    elif [ "$TEST_FRAMEWORK_ACTIVE" = "true" ]; then
+      # ステータスファイルの書き込みの途中でも、実行が残っていることは分かる
+      active=1
+    elif [ "$active" -eq 0 ]; then
+      [ "$TEST_RUN_STATUS" = "malformed" ] || is_transient_failure "$UNITY_CMD_DIAG" || return 0
+      if [ "$patience" = "once" ]; then
+        touch "${WORK_DIR}/previous_unread" || exit 2
+        return 0
+      fi
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || break
+    poll_sleep "$started"
+  done
+
+  [ "$active" -eq 1 ] || return 0
+  echo "前のテスト実行か、その後片付けが ${PREVIOUS_RUN_WAIT_SECONDS} 秒以内に終わらなかったため、何も始めず、取り消しもしていません。"
+  echo "Test Runner ウィンドウや本体の test run から始めた実行か、ダイアログで止まっている可能性があります。終わったことを確かめてもらってから流し直してください。"
+  exit 1
+}
+
+# 実行中の前の実行を、--replace の id と一致すれば取り消し、後片付けを待って戻る。それ以外は断って 1 で終わる。
+# 使い方: replace_or_refuse <実行中の id（読めなければ空）>
+replace_or_refuse() {
+  local id="$1"
+  if [ -z "$id" ]; then
+    echo "前のテスト実行が残っていますが、id を読めないため、誰の実行かを確かめられません。何も始めず、取り消しもしていません。"
+    echo "終わるのを待ってから流し直すか、この内容を報告してください。"
+    exit 1
+  fi
+  if [ "$id" = "$REPLACE_ID" ]; then
+    cancel_running_tests own 30 "$SCRIPT_NAME"
+    return 0
+  fi
+  echo "RUNNING id=${id}"
+  [ -z "$REPLACE_ID" ] || echo "--replace の id（${REPLACE_ID}）は、実行中の id と一致しません。"
+  echo "前のテスト実行が終わっていないため、何も始めず、取り消しもしていません。"
+  echo "自分が始めた実行なら、続きを待つ: $(resume_command "$id")"
+  echo "止めてよいと分かっている実行なら、元のコマンドに足して流し直す: --replace $(quote_word "$id")"
+  echo "どちらとも分からなければ、この id を報告して判断を任せる。"
+  exit 1
 }
 
 # ---- 名前と Mode の確定（resolve の段階。どれも run_stage から呼ぶ） ----
@@ -246,6 +337,9 @@ resolve_names() {
     (.problems[]
       | "\(.name): \(explain)",
         (.candidates[:$max][] | "  " + .),
+        # この 2 つの候補は、確定の処理の側で先に 10 件に切られていて、残りの件数が分からない
+        (if (.reason == "not-found" or .reason == "parameterized-fixture") and (.candidates | length) == 10 then
+           "  （10 件まで表示。ほかにもある可能性があります）" else empty end),
         (if (.candidates | length) > $max then "  ほか \((.candidates | length) - $max) 件" else empty end)),
     (if .resolved == [] then empty else "RESOLVED " + (.resolved | map(quoted_name) | join(" ")) end),
     (.notes[] | "NOTE " + .)
@@ -298,6 +392,13 @@ resolve_filter_mode() {
 
 # ---- 実行 ----
 
+# 実行の終わりを待つ秒数を --wait の残りから決め、標準出力に出す。後の処理の分を空けるが、10 秒より短くはしない
+poll_budget() {
+  local budget=$(($(remaining_seconds) - WAIT_MARGIN_SECONDS))
+  [ "$budget" -ge 10 ] || budget=10
+  echo "$budget"
+}
+
 # 子に渡す秒数を --wait の残りから決め、GROUP_TIMEOUT と GROUP_BUDGET に入れる。
 # EditMode の timeout は Unity 側の打ち切りを兼ねるので、残りに収まる長さに切り詰め、足りなければ起動せずに終わる（戻らない）。
 # PlayMode は続きを待てるので、残りが少なくても起動する。timeout は起動の応答を待つ秒数にだけ使う。
@@ -307,8 +408,7 @@ GROUP_BUDGET=""
 plan_group_seconds() {
   local remaining
   remaining="$(remaining_seconds)"
-  GROUP_BUDGET=$((remaining - WAIT_MARGIN_SECONDS))
-  [ "$GROUP_BUDGET" -ge 10 ] || GROUP_BUDGET=10
+  GROUP_BUDGET="$(poll_budget)"
 
   if [ "$1" = "playmode" ]; then
     GROUP_TIMEOUT="$remaining"
@@ -337,42 +437,115 @@ keep_result() {
   PENDING_RESULT=""
 }
 
-# まだ実行中であることと、続きを待つコマンドを出す。使い方: print_running <実行の id>
-print_running() {
+# シェルにそのまま貼れる形に引用する。C ロケールにするのは、bash 3.2 の %q が日本語などの文字を途中で割って、
+# 読めないバイトを出すため。使い方: quote_word <文字列>
+quote_word() {
+  (LC_ALL=C; printf '%q' "$1")
+}
+
+# 続きを待つコマンドを標準出力に出す。使い方: resume_command <実行の id>
+resume_command() {
+  echo "$(quote_word "${SCRIPT_DIR}/${SCRIPT_NAME}") --resume $(quote_word "$1")"
+}
+
+# 子を動かし、標準出力を PENDING_RESULT に、終了コードを CHILD_RC に入れる。標準エラーは流しながら WORK_DIR/stage.err に控える。
+# 関数も渡せる。パイプの左なのでサブシェルで動き、途中で exit してもここに戻る。使い方: run_child <コマンド...>
+CHILD_RC=0
+run_child() {
+  CHILD_RC=0
+  PENDING_RESULT="$(mktemp -t unity-test)"
+  # パイプなら、bash は tee が書き終わるまで待つ（プロセス置換では待たない）
+  "$@" 2>&1 >"$PENDING_RESULT" | tee "${WORK_DIR}/stage.err" >&2 || CHILD_RC="${PIPESTATUS[0]}"
+}
+
+# 結果を得られなかった子の終了コードと出力を出して終える（戻らない）。使い方: finish_failed_child <終了コード>
+finish_failed_child() {
+  print_stop run "$1" "${WORK_DIR}/stage.err" "$PENDING_RESULT"
+  # 完了した実行の結果なのに要約の元が無いときは、調べられるようにファイルを残す
+  if jq -e '.status == "completed" and ((.summary | type) != "object" or (.results | type) != "array")' "$PENDING_RESULT" >/dev/null 2>&1; then
+    keep_result
+    printf 'SOURCE %s\n' "$KEPT_RESULT"
+  fi
+  finish "$1"
+}
+
+# 対象の Editor がダイアログで塞がれている疑いがあるか。unity status の一覧で、対象の行の state が unreachable なら 0 を返す。
+# ダイアログが開いている間は、終了コード 12 と一緒にこの行が返り、ready のままの長い PlayMode テストと見分けられる
+# （実地検証済み、2027-01-01）。終了コードは見ない。
+# 応答しない・読めない・対象の行を決められないときは 1 を返す。
+is_dialog_suspected() {
+  local pid started=$SECONDS state
+  unity status >"${WORK_DIR}/status.out" 2>/dev/null &
+  pid=$!
+  # macOS には timeout コマンドが無いので、自分で打ち切る。止めるのは、いま起動したプロセスだけ
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - started)) -ge "$UNITY_STATUS_LIMIT_SECONDS" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null || true
+
+  # 列はヘッダの名前で探す。複数の Editor があるときは UNITY_PROJECT_PATH で選ぶ（project の列はパスでも名前でもよい）。
+  # 1 行に決まらなければ何も出さない
+  state="$(PROJECT="${UNITY_PROJECT_PATH:-}" awk -F '\t' '
+    { sub(/\r$/, "") }
+    NR == 1 { for (i = 1; i <= NF; i++) column[tolower($i)] = i; next }
+    /^[[:space:]]*$/ || !("state" in column) { next }
+    {
+      if (ENVIRON["PROJECT"] != "") {
+        if (!("project" in column)) next
+        wanted = ENVIRON["PROJECT"]; sub(/\/+$/, "", wanted)
+        project = $column["project"]; sub(/\/+$/, "", project)
+        if (project !~ /\//) sub(/^.*\//, "", wanted)
+        if (project != wanted) next
+      }
+      count++
+      state = $column["state"]
+    }
+    END { if (count == 1) print state }
+  ' "${WORK_DIR}/status.out" 2>/dev/null)" || return 1
+  [ "$state" = "unreachable" ]
+}
+
+# まだ実行中であることと、続きを待つコマンドを出して 5 で終える（戻らない）。使い方: finish_running <実行の id>
+finish_running() {
   printf 'RUNNING id=%s\n' "$1"
-  # C ロケールにするのは、bash 3.2 の %q が日本語などの文字を途中で割って、読めないバイトを出すため
-  (LC_ALL=C; printf 'NEXT %q --resume %s\n' "${SCRIPT_DIR}/${SCRIPT_NAME}" "$1")
+  printf 'NEXT %s\n' "$(resume_command "$1")"
+  # 時間のかかることがある照会なので、続きを待つための行を出し終えてから行う
+  if is_dialog_suspected; then
+    note "ダイアログの可能性: unity status が unreachable です。Unity エディタにダイアログが出ていないかを確かめてもらってください（ほかの理由で応答が止まっていることもあります）"
+  fi
+  finish 5
 }
 
 # 1 つの Mode のテストを流し、要約を標準出力に出して戻る。結果を得られなければ終わる（戻らない）。
-# 使い方: run_group <editmode|playmode> <コマンド...>
-#   GROUP_NAMES … 結果にあるかを確かめる名前の CSV（絞り込みでは空）
-GROUP_NAMES=""
+# 使い方: run_group <editmode|playmode> <コマンド...>   結果にあるかを確かめる名前の CSV は GROUP_NAMES（絞り込みでは空）
 run_group() {
-  local mode="$1" rc=0 missing
+  local mode="$1" running_id=""
   shift
   if [ "$mode" = "playmode" ]; then
     set -- env RUNNING_EXIT_CODE=5 "$@"
   fi
+  run_child "$@"
 
-  PENDING_RESULT="$(mktemp -t unity-test)"
-  # 標準エラーは流しながら控える。パイプなら、bash は tee が書き終わるまで待つ（プロセス置換では待たない）
-  "$@" 2>&1 >"$PENDING_RESULT" | tee "${WORK_DIR}/stage.err" >&2 || rc="${PIPESTATUS[0]}"
-
-  if [ "$rc" -eq 5 ]; then
-    print_running "$(json_field "$(cat "$PENDING_RESULT")" requestId)"
-    finish 5
+  if [ "$CHILD_RC" -eq 5 ]; then
+    # 「まだ実行中」は PlayMode の子にだけ頼んでいる。id が無ければ続きを待てない
+    [ "$mode" != "playmode" ] || running_id="$(json_field "$(cat "$PENDING_RESULT")" requestId)"
+    [ -z "$running_id" ] || finish_running "$running_id"
+    echo "実行のスクリプトが想定外の終了コード 5 で終わりました。テストが残っている可能性があります。" >>"${WORK_DIR}/stage.err"
+    finish_failed_child 3
   fi
-  if [ "$rc" -ne 0 ]; then
-    print_stop run "$rc" "$PENDING_RESULT" "${WORK_DIR}/stage.err"
-    # 完了した実行の結果なのに要約の元が無いときは、調べられるようにファイルを残す
-    if jq -e '.status == "completed" and ((.summary | type) != "object" or (.results | type) != "array")' "$PENDING_RESULT" >/dev/null 2>&1; then
-      keep_result
-      printf 'SOURCE %s\n' "$KEPT_RESULT"
-    fi
-    finish "$rc"
-  fi
+  [ "$CHILD_RC" -eq 0 ] || finish_failed_child "$CHILD_RC"
+  report_result "$mode"
+}
 
+# 結果の要約と補足を標準出力に出して戻る。要約を取り出せなければ 3 で終わる（戻らない）。使い方: report_result <editmode|playmode>
+GROUP_NAMES=""
+report_result() {
+  local mode="$1" rc=0 missing
   keep_result
   "${SCRIPT_DIR}/summarize-test-result.sh" "$KEPT_RESULT" "$mode" >"${WORK_DIR}/summary.out" 2>"${WORK_DIR}/summary.err" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -438,6 +611,57 @@ run_filter() {
   run_group "$key" "${SCRIPT_DIR}/run-tests-filtered-${key}.sh" "${args[@]}" --timeout "$GROUP_TIMEOUT" --poll-budget "$GROUP_BUDGET"
 }
 
+# ---- 続きを待つ（--resume） ----
+
+# --resume の子。RESUME_ID の実行が終わるまで待ち、結果の JSON を標準出力に出す。起動も取り消しも送らない
+wait_for_resumed_run() {
+  local raw rc payload
+  raw="$(run_unity_cmd_resilient 30 15 wr.testrunner batch_test_status --json)" && rc=0 || rc=$?
+  exit_on_version_mismatch "$rc" "$raw"
+  # この後の待ちは no_tests を「まだ始まっていない」と読んで待ち続けるので、記録が無いことは先に確かめる。
+  # ほかの失敗は、待ちの中で判断される
+  if payload="$(extract_result_payload "$raw")" && [ "$(json_field "$payload" status)" = "no_tests" ]; then
+    echo "${SCRIPT_NAME}: id ${RESUME_ID} の実行を待てません。Unity 側にテスト実行の記録がありません（Editor の再起動で消えた可能性があります）。" >&2
+    exit 2
+  fi
+  RUNNING_EXIT_CODE=5
+  wait_test_result own "$SCRIPT_NAME" "$(poll_budget)" "$RESUME_ID"
+  printf '%s\n' "$TEST_RESULT"
+}
+
+# 続きを待ち、要約を標準出力に出して戻る。結果を得られなければ終わる（戻らない）
+run_resume() {
+  local result mode key filter
+  run_child wait_for_resumed_run
+  result="$(cat "$PENDING_RESULT")"
+  mode="$(json_field "$result" mode)"
+
+  if [ "$CHILD_RC" -eq 5 ]; then
+    [ -z "$mode" ] || echo "MODE ${mode}"
+    finish_running "$RESUME_ID"
+  fi
+  [ "$CHILD_RC" -eq 0 ] || finish_failed_child "$CHILD_RC"
+
+  case "$mode" in
+    EditMode) key=editmode ;;
+    PlayMode) key=playmode ;;
+    *)
+      keep_result
+      print_stop run 3
+      echo "テストは完了しましたが、結果の mode（${mode:-なし}）が想定外です。件数は報告せず、SOURCE のファイルを確かめてください。"
+      printf 'SOURCE %s\n' "$KEPT_RESULT"
+      finish 3
+      ;;
+  esac
+  echo "MODE ${mode}"
+  # 名前を指定した実行なら、起動のときの名前が結果にあるかを確かめる
+  filter="$(json_field "$result" filterApplied)"
+  if [[ "$filter" == "full-names: "* ]]; then
+    GROUP_NAMES="${filter#full-names: }"
+  fi
+  report_result "$key"
+}
+
 # ---- 流れ ----
 
 # コンパイルの段階に渡す予算。--wait の残りに収めるが、30 秒より短いと正常なコンパイルも時間切れになるので、それより短くしない
@@ -454,12 +678,20 @@ parse_args "$@"
 trap cleanup EXIT
 WORK_DIR="$(mktemp -d)"
 
+if [ -n "$RESUME_ID" ]; then
+  run_resume
+  exit 0
+fi
+
 # アセンブリも --mode も無い絞り込みは、Editor に聞かなくても流せないと分かる。コンパイルを待たせずに断る
 if [ "${#NAMES[@]}" -eq 0 ] && [ -z "$ASSEMBLY" ]; then
   run_stage resolve resolve_filter_mode
 fi
 
+# 実行のスクリプトは、残っている実行を id を確かめずに取り消してから始める。コンパイルより前に、ここで確かめて断る
+run_stage previous-run check_previous_run once
 run_stage editor "${SCRIPT_DIR}/check-editor-ready.sh"
+[ ! -e "${WORK_DIR}/previous_unread" ] || run_stage previous-run check_previous_run wait
 run_stage compile "${SCRIPT_DIR}/ensure-compile-clean.sh" "$(compile_budget)"
 run_stage unsaved "${SCRIPT_DIR}/check-dirty-scenes.sh"
 
