@@ -236,7 +236,8 @@ dirty なシーンや開いている Prefab Mode はユーザーが編集中の�
 絞り込んだ `FullName` の一覧をカンマ区切りにしてバッチスクリプトに渡す（1件でもよい）。バッチ
 スクリプトは完全一致で実行するため、名前の先頭が同じ別クラス・別メソッドを巻き込まない。
 クラス全体なら、クラスの `FullName` をそのまま渡せる。配下の全テストが 1 回ずつ流れ、`[Explicit]` のテストは Skipped になる。
-メソッドを並べて渡すと、`[Explicit]` のテストも実行される（どちらも EditMode で実地検証済み、2027-01-01）。
+入れ子のクラス（`Ns.Outer+Inner`）のテストは流れないので、要るならその `FullName` も渡す。
+メソッドを並べて渡すと、`[Explicit]` のテストも実行される（3 つとも EditMode で実地検証済み、2027-01-01）。
 
 ```
 OUT="$(mktemp -t unity-test)"
@@ -344,7 +345,7 @@ run-tests-filtered-playmode.sh [--assembly <アセンブリ名>] [--exclude <カ
 | 行 | 意味 |
 | --- | --- |
 | `SUMMARY mode=… total=… passed=… failed=… skipped=… inconclusive=… duration=…` | 集計。応答に無いフィールドは `n/a` |
-| `FAIL <fullName>` ＋ インデント2行 | 失敗した各テストの `message`・`stackTrace` の先頭行 |
+| `FAIL <fullName>` ＋ インデント2行 | 合格以外の各テスト（Skipped・Inconclusive を含む）の `message`・`stackTrace` の先頭行。失敗の数は `SUMMARY` の `failed` |
 | `MISMATCH summary.failed=… results内のFailed=…` | 集計と個別結果が食い違っている。結果JSONが不完全な可能性があり、鵜呑みにしない |
 | `SOURCE <絶対パス>` | 生JSONの保存先。呼び出し元が `jq` で裏取りできる |
 

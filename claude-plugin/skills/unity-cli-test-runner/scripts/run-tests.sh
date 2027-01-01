@@ -2,9 +2,10 @@
 #
 # unity-cli-test-runner スキルの通常の手順を 1 コマンドにまとめる。
 # 前の実行が残っていないかの確認 → エディタの確認 → コンパイルの確定 → 未保存の変更の確認 → テスト名と Mode の確定 →
-# 実行 → 要約、を順に行い、問題があればその段階で止まる。各段階の中身は既存のスクリプトで、ここは順番・時間の配分・出力だけを受け持つ。
+# 前の実行の確認をもう一度 → 実行 → 要約、を順に行い、問題があればその段階で止まる。各段階の中身は既存のスクリプトで、ここは順番・時間の配分・出力だけを受け持つ。
 # 判断に迷う状況（名前が見つからない・複数に当たる・Mode が決まらない）では、1 件も流さずに止まる。
 # 前の実行が残っているときも、取り消さずに止まる。続きを待つつもりで元のコマンドを打ち直しただけで、長いテストを失わないため。
+# 起動の直前にも確かめるのは、コンパイルなどの間に、ほかの利用者の実行が始まることがあるため。
 #
 # 使い方:
 #   run-tests.sh <名前>... [--mode EditMode|PlayMode] [--timeout <秒>] [--wait <秒>] [--compile-budget <秒>]
@@ -12,13 +13,15 @@
 #   run-tests.sh --resume <id> [--wait <秒>]
 #   3 つの形は混ぜられない。前の 2 つには --replace <id> を足せる。
 #   同じオプションは 1 回だけ指定できる（2 つ目で黙って上書きすると、除いたつもりのテストが流れるため）
-#   <名前>              クラスかメソッドの名前。完全名でなくても、末尾の一致（FooTest、FooTest.Run）が 1 つに決まればよい
+#   <名前>              クラスかメソッドの名前。完全名でなくても、末尾の一致（FooTest、FooTest.Run）が 1 つに決まればよい。
+#                       クラスの指定に、入れ子のクラス（Ns.Outer+Inner）は含まない。あれば NOTE で知らせる
 #   --assembly など     run-tests-filtered-*.sh と同じ意味（完全一致）。少なくとも 1 つ指定する
 #   --mode              依頼に Mode が書かれているときに渡す。実際と違えば実行しない
 #   --wait              開始から戻るまでの目安の秒数（既定 540。Bash の上限 600 秒に余裕を持たせた値）。
 #                       短くしても、テストの終わりを待つポーリングの予算は 10 秒より短くならない
 #   --timeout           EditMode のテストを Unity 側で打ち切る秒数（既定 300）。PlayMode では使わない
-#   --compile-budget    ensure-compile-clean.sh に渡すポーリング予算の秒数（既定 60。30 より短くはしない）
+#   --compile-budget    ensure-compile-clean.sh に渡すポーリング予算の秒数（既定 60）。全体ではこの 3 倍あまりかかることが
+#                       あるので、--wait の残りの 3 分の 1 までに切り詰める。ただし 30 より短くはしない
 #   --replace           残っている実行の id が <id> と一致するときだけ、取り消してから始める。自分が始めた実行か、
 #                       止めてよいと分かっている実行にだけ使う。何も残っていなければ、付けていないのと同じ
 #   --resume            すでに始まっている <id> の実行の続きを待ち、結果を要約する。起動も取り消しもしない
@@ -26,8 +29,10 @@
 # 出力（標準出力は、報告にそのまま貼れる行だけにする。成功した段階は標準エラーにも何も出さない）:
 #   MODE <EditMode|PlayMode>             確定した Mode
 #   NOTE <補足>                          引数付きケースの拡大、打ち切りの切り詰め、0 件、結果に無い名前、流していない対象、
-#                                        前の実行を確かめられなかったこと、ダイアログの可能性（RUNNING と一緒に出る。断定ではない）など
-#   SUMMARY / FAIL / MISMATCH / SOURCE   summarize-test-result.sh の出力のまま。SOURCE のファイルは消さずに残す
+#                                        含まない入れ子のクラス、FAIL の行のうち失敗ではない件数、前の実行を確かめられなかったこと、
+#                                        ダイアログの可能性（RUNNING と一緒に出る。断定ではない）など
+#   SUMMARY / FAIL / MISMATCH / SOURCE   summarize-test-result.sh の出力のまま。SOURCE のファイルは消さずに残す。
+#                                        FAIL は合格以外のテスト（Skipped・Inconclusive を含む）で、失敗の数は SUMMARY の failed
 #   STOP <段階> exit=<n>                 止まった段階（previous-run・editor・compile・unsaved・resolve・run。--resume では run だけ）。
 #                                        続けて、その段階の標準エラーと標準出力
 #   RESOLVED <名前...>                   名前の問題で止まったときの、解決できた名前（空白などを含む名前は引用符で囲む）
@@ -225,7 +230,7 @@ run_stage() {
 # 前の実行が残っていないかを確かめる。残っていれば、理由を標準出力に出して 1 で終わる。
 # 取り消すのは、実行中の id が --replace の id と一致したときだけ（止められなければ 2 で終わる）。
 # 状態を読めないとき、once なら WORK_DIR/previous_unread を残してすぐ戻る。エディタの確認が接続の回復を待つので、その後に
-# wait で読み直す。wait でも最後まで読めなければ、previous_unread を残して戻る。
+# wait で読み直す。wait でも最後まで読めなければ、previous_unread を残して戻る。テストの起動の直前にも once で確かめる。
 # 読めなかったことを「残っていない」と扱うと、後の実行のスクリプトが、確かめていない実行を黙って取り消す。そのため、空・途中で
 # 切れた応答・時間切れを含めて読み直し、すぐ戻るのは、待っても変わらないと分かる版のずれだけにする（後の段階が同じ理由で止まる）。
 # 使い方: check_previous_run <once|wait>
@@ -258,9 +263,17 @@ check_previous_run() {
     touch "${WORK_DIR}/previous_unread" || exit 2
     return 0
   fi
-  echo "前のテスト実行か、その後片付けが ${PREVIOUS_RUN_WAIT_SECONDS} 秒以内に終わらなかったため、何も始めず、取り消しもしていません。"
+  echo "前のテスト実行か、その後片付けが ${PREVIOUS_RUN_WAIT_SECONDS} 秒以内に終わらなかったため、テストは始めず、この実行も取り消していません。"
   echo "Test Runner ウィンドウや本体の test run から始めた実行か、ダイアログで止まっている可能性があります。終わったことを確かめてもらってから流し直してください。"
   exit 1
+}
+
+# テストの起動の直前に、前の実行をもう一度確かめる。実行のスクリプトは、残っている実行を id を確かめずに取り消すので、最初の確認の
+# 後（コンパイルなどの間）に始まったほかの実行も、ここで断る。読めなければ NOTE を出して進む。最初の確認で読めなかったことは、
+# ここで読めれば問題にならないので、NOTE を出すのはここだけにする。
+confirm_no_previous_run() {
+  run_stage previous-run check_previous_run once
+  [ ! -e "${WORK_DIR}/previous_unread" ] || note "前の実行が残っているかを確かめられないまま進みました。残っていれば、テストの起動の前に取り消されることがあります"
 }
 
 # 直前の unity cmd を読めなかった理由が、待っても変わらない版のずれかどうか
@@ -274,7 +287,7 @@ is_last_read_version_mismatch() {
 replace_or_refuse() {
   local id="$1"
   if [ -z "$id" ]; then
-    echo "前のテスト実行が残っていますが、id を読めないため、誰の実行かを確かめられません。何も始めず、取り消しもしていません。"
+    echo "前のテスト実行が残っていますが、id を読めないため、誰の実行かを確かめられません。テストは始めず、この実行も取り消していません。"
     echo "終わるのを待ってから流し直すか、この内容を報告してください。"
     exit 1
   fi
@@ -284,7 +297,7 @@ replace_or_refuse() {
   fi
   echo "RUNNING id=${id}"
   [ -z "$REPLACE_ID" ] || echo "--replace の id（${REPLACE_ID}）は、実行中の id と一致しません。"
-  echo "前のテスト実行が終わっていないため、何も始めず、取り消しもしていません。"
+  echo "前のテスト実行が終わっていないため、テストは始めず、この実行も取り消していません。"
   echo "自分が始めた実行なら、続きを待つ: $(resume_command "$id")"
   echo "止めてよいと分かっている実行なら、元のコマンドに足して流し直す: --replace $(quote_word "$id")"
   echo "どちらとも分からなければ、この id を報告して判断を任せる。"
@@ -555,7 +568,7 @@ run_group() {
 # 結果の要約と補足を標準出力に出して戻る。要約を取り出せなければ 3 で終わる（戻らない）。使い方: report_result <editmode|playmode>
 GROUP_NAMES=""
 report_result() {
-  local mode="$1" rc=0 missing
+  local mode="$1" rc=0 missing not_failed
   keep_result
   "${SCRIPT_DIR}/summarize-test-result.sh" "$KEPT_RESULT" "$mode" >"${WORK_DIR}/summary.out" 2>"${WORK_DIR}/summary.err" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -567,6 +580,10 @@ report_result() {
     finish 3
   fi
   print_file "${WORK_DIR}/summary.out"
+
+  # FAIL の行には Skipped・Inconclusive も並ぶので、失敗と読み違えないように件数を添える。数えられなければ、推測せずに何も出さない
+  not_failed="$(jq '[.results[] | select(.status == "Skipped" or .status == "Inconclusive")] | length' "$KEPT_RESULT" 2>/dev/null)" || not_failed=0
+  [ "$not_failed" -eq 0 ] || note "FAIL の行のうち ${not_failed} 件は Skipped / Inconclusive です（失敗ではありません）"
 
   if jq -e '.summary.total == 0' "$KEPT_RESULT" >/dev/null 2>&1; then
     note "実行されたテストは 0 件でした"
@@ -674,12 +691,13 @@ run_resume() {
 
 # ---- 流れ ----
 
-# コンパイルの段階に渡す予算。--wait の残りに収めるが、30 秒より短いと正常なコンパイルも時間切れになるので、それより短くしない
+# コンパイルの段階に渡す予算。ensure-compile-clean.sh は途中の待ちごとに予算を使い、合計で 3 倍あまりになりうるので、--wait の
+# 残りの 3 分の 1 までにする。30 秒より短いと正常なコンパイルも時間切れになるので、それより短くしない
 compile_budget() {
-  local budget remaining
+  local budget limit
   budget="$COMPILE_BUDGET"
-  remaining="$(remaining_seconds)"
-  [ "$budget" -le "$remaining" ] || budget="$remaining"
+  limit=$(($(remaining_seconds) / 3))
+  [ "$budget" -le "$limit" ] || budget="$limit"
   [ "$budget" -ge 30 ] || budget=30
   echo "$budget"
 }
@@ -703,15 +721,16 @@ run_stage previous-run check_previous_run once
 run_stage editor "${SCRIPT_DIR}/check-editor-ready.sh"
 if [ -e "${WORK_DIR}/previous_unread" ]; then
   run_stage previous-run check_previous_run wait
-  [ ! -e "${WORK_DIR}/previous_unread" ] || note "前の実行が残っているかを確かめられないまま進みました。残っていれば、テストの起動の前に取り消されることがあります"
 fi
 run_stage compile "${SCRIPT_DIR}/ensure-compile-clean.sh" "$(compile_budget)"
 run_stage unsaved "${SCRIPT_DIR}/check-dirty-scenes.sh"
 
 if [ "${#NAMES[@]}" -gt 0 ]; then
   run_stage resolve resolve_names
+  confirm_no_previous_run
   run_names
 else
   [ -z "$ASSEMBLY" ] || run_stage resolve resolve_filter_mode
+  confirm_no_previous_run
   run_filter
 fi
