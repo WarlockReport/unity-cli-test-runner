@@ -28,7 +28,7 @@ Claude Code プラグインと Unity 側パッケージは同じ版番号で揃�
 
 | `com.unity.pipeline` | 使うタグ |
 | --- | --- |
-| 1.2.x（1.3 以降の 1.x は未検証） | `v1.2.0`（`unity` CLI 1.4.0 以降） |
+| 1.2.x（1.3 以降の 1.x は未検証） | `v1.2.1`（`unity` CLI 1.4.0 以降） |
 | 1.0.x | `v1.0.3`（`unity` CLI 1.0.0 以降） |
 | 0.10.x | `v0.10.0`（`unity` CLI 1.0.0-beta.15 以前。`unity self-update --rollback` で戻せる） |
 | 0.9.x | `v0.9.2` |
@@ -38,11 +38,11 @@ Claude Code プラグインと Unity 側パッケージは同じ版番号で揃�
 
 1.0.x から上げるときは、`unity` CLI を先に上げてかまいません（`v1.0.3` が、CLI 1.4.0 と `com.unity.pipeline` 1.0.0・1.2.0 の
 組み合わせで動くことを E2E で確認済み、2026-12-30）。**プラグインと Unity 側パッケージは、間を空けずに両方を上げてください。**
-`v1.0.3` のプラグインに `v1.2.0` の Unity 側パッケージを組み合わせると、EditMode のバッチ・絞り込み実行は、テストを流さず、
+`v1.0.3` のプラグインに `v1.2.0` 以降の Unity 側パッケージを組み合わせると、EditMode のバッチ・絞り込み実行は、テストを流さず、
 プラグインの更新を促す文を出して終了コード 2 で止まります。
 
 プラグインと Unity 側パッケージは、必ず同じタグに揃えてください（両者は `unity cmd` のコマンド名・引数・応答の形で結合しています）。
-`v1.2.0` のプラグインのスクリプトは、ほかの版（Unity 側パッケージ・`com.unity.pipeline`・`unity` CLI）が古いと、
+`v1.2.0` 以降のプラグインのスクリプトは、ほかの版（Unity 側パッケージ・`com.unity.pipeline`・`unity` CLI）が古いと、
 版のずれの診断（版の組み合わせを揃える、CLI を上げる、Unity 側パッケージを上げる、のいずれか）を出して終了コード 3 で止まります。
 
 ## インストール
@@ -102,20 +102,20 @@ https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity
 ### 版を固定してインストールする
 
 上の手順はどちらも既定ブランチの最新を入れます。特定の版に固定するには、
-[対応表](#版番号と対応する-comunitypipeline) で選んだタグ（以下は `v1.2.0` の例）を両方に付けます。
+[対応表](#版番号と対応する-comunitypipeline) で選んだタグ（以下は `v1.2.1` の例）を両方に付けます。
 
 プラグインは、マーケットプレイスの登録時に `#<タグ>` を付けます。プラグイン本体はマーケットプレイスと同じリポジトリから
 取り出されるため、これでプラグインもそのタグの版に固定されます。
 
 ```
-/plugin marketplace add WarlockReport/unity-cli-test-runner#v1.2.0
+/plugin marketplace add WarlockReport/unity-cli-test-runner#v1.2.1
 /plugin install wr-unity-cli-tools
 ```
 
 Unity 側パッケージは、git URL の末尾に `#<タグ>` を付けます（`Packages/manifest.json` に直接書いてもかまいません）。
 
 ```
-https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity#v1.2.0
+https://github.com/WarlockReport/unity-cli-test-runner.git?path=/unity#v1.2.1
 ```
 
 固定先のタグを変えるときは、マーケットプレイスは同じ名前で 2 つ登録できないため、一度削除してから新しいタグで登録し直します
