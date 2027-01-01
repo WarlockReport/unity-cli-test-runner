@@ -13,6 +13,8 @@
   検証したのは 1.2.x で、1.3 以降の 1.x も入るが未検証
 - 対象 Unity プロジェクトに `com.unity.test-framework` パッケージ（**1.4.0 以降**）が導入済みであること。`com.unity.pipeline` 1.2 は
   これを依存に含まないため、入っていなければ別に入れる
+- Claude Code が **2.1.271 以降**であること。専用サブエージェントの `omitClaudeMd`（利用側の規約を読み込まない指定）が効く版。
+  それより古い版での動きは未確認
 
 1.2.0 より古い版に対応しない理由は [ADR-0036](docs/decisions/0036-pipeline-1.2-only.md) を参照してください。
 **古い版の `com.unity.pipeline` を使い続ける場合は、プラグインと Unity 側パッケージの両方を、下の対応表のタグに固定してください。**
@@ -54,6 +56,9 @@ Claude Code プラグインと Unity 側パッケージは同じ版番号で揃�
 
 スキル `unity-cli-test-runner`（テスト実行）・`unity-compile-check`（コンパイル確認のみ、テスト実行なし）と、
 専用サブエージェント `unity-test-runner` が使えるようになります。
+
+`unity-test-runner` は、始まりの文脈を小さくするため、**利用側の CLAUDE.md・`.claude/rules/`・メモリを読みません**
+（`omitClaudeMd` が効く Claude Code 2.1.271 以降）。このサブエージェントに守らせたい決まりは、呼び出すときの依頼文に書いてください。
 
 > **既存導入者向けの注意**: 以前 `unity-cli-test-runner` という名前でこのプラグインを導入していた場合、
 > プラグイン名・マーケットプレイス名の変更に伴い自動では追従されません。
