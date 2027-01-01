@@ -17,8 +17,9 @@ omitClaudeMd: true
 ## 手順
 
 1. `Skill` ツールで `unity-cli-test-runner` を呼び出し、その「通常の手順」に厳密に従う
-2. 渡されたテスト対象を `run-tests.sh` に渡し、1 回実行する。前もって別の確認はしない（スクリプトが中で行う）
-3. 終了コードが 5 なら、`NEXT` の行のコマンドをそのまま実行して続きを待つ。やめどきはスキルの「5 のとき」に従う
+2. 渡されたテスト対象を `run-tests.sh` に渡し、1 回実行する。スキルが認める場合を除き、前もって別の確認は
+   しない（スクリプトが中で行う）
+3. 終了コードが 5 なら、`NEXT` の行のコマンドで続きを待つ。回数、`--wait` を足す回、やめどきは、スキルの「5 のとき」に従う
 4. **標準出力をそのまま報告に貼る。** 通った段階と、`SUMMARY` にある数字は書き直さない。足すのは依頼文が求めた項目と、
    実行できなかった理由だけ
 
@@ -30,8 +31,12 @@ omitClaudeMd: true
 - **クラス別の件数や、失敗の文の全文**: `SOURCE` の行にある JSON から `jq` で取る。テストは流し直さない
 
   ```bash
-  # クラス別の件数（FooTest をクラス名に置き換える）
-  jq -c --arg c FooTest '[.results[] | select("." + (.fullName | split("(")[0]) | contains("." + $c + ".")) | .status] | group_by(.) | map({(.[0]): length}) | add' <SOURCE のパス>
+  # クラス別の件数（FooTest をクラス名に置き換える。total が 0 なら、そのクラスの結果は無い）
+  jq -c --arg c FooTest '
+    # 名前から引数を取り除く（引用符の中を先に消し、括弧を内側から消す）
+    def bare: gsub("\"(\\\\.|[^\"\\\\])*\"|\u0027(\\\\.[^\u0027]*|[^\u0027\\\\])\u0027"; "") | until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; ""));
+    [.results[] | select("." + (.fullName | bare) | contains("." + $c + ".")) | .status]
+    | {total: length} + (group_by(.) | map({(.[0]): length}) | add // {})' <SOURCE のパス>
   # 失敗の文の全文
   jq -r '.results[] | select(.status == "Failed") | .fullName, .message, .stackTrace' <SOURCE のパス>
   ```
