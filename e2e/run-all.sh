@@ -428,6 +428,93 @@ stage_filtered() {
     bash "$pm" --include-category Slow --exclude Fixtures.PlayMode --timeout 300 --poll-budget 300
 }
 
+# run-tests.sh の標準出力の SUMMARY 行が、期待どおりの順と件数で並んでいるかを照合する。
+# 期待は 1 行ごとに "<editmode|playmode> total=N passed=N failed=N skipped=N" で渡す。
+# 行の数も比べるので、片方の Mode が流れていない・余分に流れた場合も不一致になる
+# 使い方: expect_summaries <ラベル> <期待の行...>
+expect_summaries() {
+  local label="$1" expected actual
+  shift
+  expected="$(printf '%s\n' "$@")"
+  actual="$(sed -n 's/^SUMMARY mode=\([a-z]*\) \(total=[0-9]* passed=[0-9]* failed=[0-9]* skipped=[0-9]*\) .*/\1 \2/p' \
+    "${OUT_DIR}/${label}.out")"
+  if [ "$actual" != "$expected" ]; then
+    record_fail "${label} SUMMARY" "期待=[${expected//$'\n'/ / }] 実際=[${actual//$'\n'/ / }]（${OUT_DIR}/${label}.out を参照）"
+    return 1
+  fi
+  if grep -q '^MISMATCH ' "${OUT_DIR}/${label}.out"; then
+    record_fail "${label} SUMMARY" "件数は期待どおりだが MISMATCH が出ている（${OUT_DIR}/${label}.out を参照）"
+    return 1
+  fi
+  record_pass "${label} SUMMARY"
+}
+
+# run-tests.sh の標準出力に、指定した行がすべて（行全体の一致で）あるかを照合する
+# 使い方: expect_lines <ラベル> <行...>
+expect_lines() {
+  local label="$1" line
+  shift
+  for line in "$@"; do
+    if ! grep -qxF -- "$line" "${OUT_DIR}/${label}.out"; then
+      record_fail "${label} 出力" "「${line}」の行が無い（${OUT_DIR}/${label}.out を参照）"
+      return 1
+    fi
+  done
+  record_pass "${label} 出力"
+}
+
+# 段階 10: テストの確認から要約までを 1 コマンドで行う run-tests.sh を照合する。
+# 名前と Mode の確定、両 Mode にまたがる実行、アセンブリの指定に加えて、待ち時間より長い実行が「まだ実行中」で戻り、
+# その間の次の起動が取り消さずに断られ、--resume で同じ実行の結果を受け取れることを確かめる
+stage_run_tests() {
+  local run="${SCRIPTS}/run-tests.sh" id=""
+
+  expect_exit "10-short-name" 0 bash "$run" PrefixFixture \
+    && expect_summaries "10-short-name" "editmode total=1 passed=1 failed=0 skipped=0"
+
+  # 両方の Mode にある名前は、候補を両方出して 1 件も流さずに止まる
+  expect_exit "10-ambiguous" 1 bash "$run" SameNameFixture \
+    && expect_lines "10-ambiguous" "STOP resolve exit=1" \
+      "  Fixtures.EditMode.SameNameFixture（EditMode）" "  Fixtures.PlayMode.SameNameFixture（PlayMode）"
+
+  expect_exit "10-ambiguous-mode" 0 bash "$run" SameNameFixture --mode PlayMode \
+    && expect_summaries "10-ambiguous-mode" "playmode total=1 passed=1 failed=0 skipped=0"
+
+  expect_exit "10-mode-mismatch" 1 bash "$run" Fixtures.EditMode.PrefixFixture --mode PlayMode \
+    && expect_lines "10-mode-mismatch" "STOP resolve exit=1" "  Fixtures.EditMode.PrefixFixture（EditMode）"
+
+  expect_exit "10-cross-mode" 0 bash "$run" PrefixFixture PlayModeFixture \
+    && expect_summaries "10-cross-mode" \
+      "editmode total=1 passed=1 failed=0 skipped=0" "playmode total=3 passed=2 failed=1 skipped=0"
+
+  expect_exit "10-assembly" 0 bash "$run" --assembly Fixtures.PlayMode \
+    && expect_summaries "10-assembly" "playmode total=7 passed=6 failed=1 skipped=0"
+
+  # 40 秒かかるテストを 15 秒の待ち時間で流すと、続きを待つ id を出して戻る
+  if expect_exit "10-running" 5 bash "$run" SlowPlayModeFixture --wait 15; then
+    id="$(sed -n 's/^RUNNING id=//p' "${OUT_DIR}/10-running.out")"
+    if [ -n "$id" ]; then
+      record_pass "10-running 出力"
+    else
+      record_fail "10-running 出力" "「RUNNING id=」の行が無い（${OUT_DIR}/10-running.out を参照）"
+    fi
+  fi
+  if [ -z "$id" ]; then
+    record_fail "10-refused" "10-running で実行中の id を得られなかったため、照合していない"
+    record_fail "10-resume" "10-running で実行中の id を得られなかったため、照合していない"
+    # 実行が残っていると後の段階に影響するので、終わりまで待つ。id を読めないので --resume は使えない
+    wait_batch_status "10-running-drain" 120 '.frameworkActive == false' false || true
+    return 1
+  fi
+
+  # 実行中の次の起動は、同じ id を示して断る。取り消していないことは、次の 10-resume が結果を受け取れることで確かめる
+  expect_exit "10-refused" 1 bash "$run" PrefixFixture \
+    && expect_lines "10-refused" "STOP previous-run exit=1" "RUNNING id=${id}"
+
+  expect_exit "10-resume" 0 bash "$run" --resume "$id" \
+    && expect_summaries "10-resume" "playmode total=1 passed=1 failed=0 skipped=0"
+}
+
 # 段階 8 で壊れた .cs を書き込む場所（TestProject/.gitignore で除外済み）
 INJECTED_DIR="${PROJECT_PATH}/Assets/E2EInjected"
 
@@ -623,6 +710,7 @@ main() {
   stage_playmode
   stage_compile_error
   stage_filtered
+  stage_run_tests
 
   report
   [ "$failed" -eq 0 ]

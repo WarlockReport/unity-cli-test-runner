@@ -758,7 +758,11 @@ parse_positive_seconds() {
 # 予算を使い切った後にも 1 回だけ読む。最後に眠っている間に終わった実行（Unity 側の時間切れを含む）を取りこぼさないため。
 # 失敗テストを含む完了・一致 0 件の完了・取り消しでは unity CLI が 0 以外の終了コードを返すが、結果は標準出力に出ているので、
 # 終了コードより先に中身を読む。
+# 環境変数 RUNNING_EXIT_CODE=5 を渡すと、own の側で予算を使い切ったときでも、直近 30 秒以内に今回の実行が running と読めていれば、
+# 最後に読めた running の JSON（requestId を含む）を標準出力に出して 5 で終わる（呼び出し元は続きを待てる）。
+# 最後の読み取りがドメインリロードの切断に当たっただけの実行を、ハングと扱わないため。それより長く読めていなければ 2。
 # 使い方: wait_test_result <own|pipeline> <スクリプト名> <ポーリング予算秒> <実行の id>
+RUNNING_EXIT_CODE="${RUNNING_EXIT_CODE:-}"
 TEST_RESULT=""
 wait_test_result() {
   local side="$1" script_name="$2" poll_budget="$3" run_id="$4"
@@ -776,6 +780,8 @@ wait_test_result() {
   fi
   status_label="${status_command[*]}"
   local started=$SECONDS call_timeout is_last_read=0 rc payload status="" status_id message last_failure=""
+  # 最後に running と読めた時刻（SECONDS）と、そのときの JSON。一度も読めていなければ空
+  local running_at="" running_json=""
 
   while true; do
     call_timeout=$((poll_budget - (SECONDS - started)))
@@ -820,6 +826,11 @@ wait_test_result() {
           exit 2
           ;;
       esac
+      # id の無い running は今回の実行と確かめられないので控えない。控えるのは、続きを待てる own の側だけ
+      if [ "$side" = "own" ] && [ "$status" = "running" ] && [ "$status_id" = "$run_id" ]; then
+        running_at=$SECONDS
+        running_json="$payload"
+      fi
       # running・no_tests・malformed（ステータスファイルの書き込み途中）は待つ
     elif [ "$rc" -eq 18 ]; then
       echo "${script_name}: モーダルダイアログがエディタを塞いでいます（unity CLI の終了コード 18。ハングではありません）。Unityエディタを確認し、開いているダイアログを閉じてもらってください。" >&2
@@ -839,6 +850,12 @@ wait_test_result() {
     [ "$is_last_read" -eq 0 ] || break
     poll_sleep "$started"
   done
+
+  if [ "$RUNNING_EXIT_CODE" = "5" ] && [ -n "$running_at" ] && [ $((SECONDS - running_at)) -le 30 ]; then
+    echo "${script_name}: テスト実行は${poll_budget}秒の予算内に終わらず、まだ実行中です。追っていた実行: ${run_label}" >&2
+    printf '%s\n' "$running_json"
+    exit 5
+  fi
 
   echo "${script_name}: テスト実行が${poll_budget}秒以内に完了状態になりませんでした（最終状態: ${status:-不明}）。ハング・タイムアウト時の対応に従ってください。" >&2
   # 報告を受け取った側が、残った実行を自分のものと確かめて取り消せるように、id を残す
@@ -920,6 +937,19 @@ start_own_test() {
   exit 2
 }
 
+# 指定した名前のうち、結果に見つからないもの（実行されていないもの）を 1 行に 1 件、標準出力に出す。
+# 使い方: list_missing_names <結果の JSON> <名前の CSV>
+list_missing_names() {
+  # 名前の直後に続いてよいのは「(」（引数付きのケース・フィクスチャ）と「.」（クラスの中のテスト）だけ。
+  # 境界を決めないと、名前の先頭が同じだけの別のテストを見つけたことにしてしまう
+  printf '%s' "$1" | jq -r --arg names "$(normalize_csv "$2")" '
+    [.results[] | .fullName? // "" | tostring] as $found
+    | $names | split(",")[] as $name
+    | select(any($found[]; . == $name or startswith($name + "(") or startswith($name + ".")) | not)
+    | $name
+  '
+}
+
 # 自前コマンドでテストを実行し、結果（batch_test_status のオブジェクト）を標準出力に出して exit する（戻らない）。
 # 残っている実行の取り消し → 起動 → requestId で照合しながらのポーリング → 見つからない名前の案内、の順に行う。
 # 終了コード:
@@ -928,6 +958,7 @@ start_own_test() {
 #   2  ハング・タイムアウト、Unity 側で受理されなかった、結果を持たない終端状態、前の実行を止められない、ダイアログ、
 #      秒数が正の整数でない（使い方の誤り。実行していない）
 #   3  版の組み合わせのずれ、別の実行の結果を読んでいる、応答が想定外の形
+#   5  予算を使い切ったが、まだ実行中（RUNNING_EXIT_CODE=5 のときだけ。標準出力は running の JSON。wait_test_result を参照）
 # 使い方: run_own_test_async <スクリプト名> <コマンド名> <timeout秒> <ポーリング予算秒> <0件のときの説明> \
 #           <確かめる名前のCSV。無ければ空> <コマンドの引数...>
 run_own_test_async() {
@@ -961,14 +992,7 @@ run_own_test_async() {
   if printf '%s' "$TEST_RESULT" | jq -e '.summary.total == 0' >/dev/null 2>&1; then
     echo "$zero_note" >&2
   fi
-  # 名前の直後に続いてよいのは「(」（引数付きのケース・フィクスチャ）と「.」（クラスの中のテスト）だけ。
-  # 境界を決めないと、名前の先頭が同じだけの別のテストを見つけたことにしてしまう
-  missing="$(printf '%s' "$TEST_RESULT" | jq -r --arg names "$(normalize_csv "$expected_names")" '
-    [.results[] | .fullName? // "" | tostring] as $found
-    | $names | split(",")[] as $name
-    | select(any($found[]; . == $name or startswith($name + "(") or startswith($name + ".")) | not)
-    | $name
-  ')"
+  missing="$(list_missing_names "$TEST_RESULT" "$expected_names")"
   if [ -n "$missing" ]; then
     echo "指定した完全名のうち、次の名前が結果に見つかりません（実行されていません）。名前の綴りとモードを確かめてください。" >&2
     sed 's/^/  /' <<<"$missing" >&2

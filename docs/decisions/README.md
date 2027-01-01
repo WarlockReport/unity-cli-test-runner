@@ -46,3 +46,4 @@
 | [0038](0038-refuse-tests-on-unsaved-and-prefab-mode.md) | Prefab Mode と未保存の変更があれば、テストの起動を断る | Accepted (2026-12-30) |
 | [0039](0039-keep-background-editor-ticking.md) | 自前のテスト実行中は、背面の Editor を動かし続ける | Accepted (2026-12-30) |
 | [0040](0040-runner-without-claude-md.md) | テスト実行エージェントは、利用側の規約を読み込まずに始める | Accepted (2027-01-01) |
+| [0041](0041-one-command-run-tests.md) | テストの確認から要約までを 1 コマンドにまとめ、実行中のテストは取り消さずに断る | Accepted (2027-01-01) |
